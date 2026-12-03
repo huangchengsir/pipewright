@@ -234,13 +234,34 @@ The v2 node supports digest-pinned image updates, YAML, Helm 4.3.1 and progressi
 
 A normal install only needs the first two (plus `PIPEWRIGHT_PUBLIC_URL` if you run behind a reverse proxy); everything else has a sane default.
 
-Startup settings can be supplied either as command-line flags or as environment variables, with precedence **flags > environment variables > defaults**. `./pipewright --help` lists every flag; unknown or positional arguments are rejected with exit code 2. Settings not marked with a flag below remain environment-only.
+Startup settings can be supplied as command-line flags, environment variables, or a YAML file passed with `--config`, with precedence **flags > environment variables > config file > defaults**. `./pipewright --help` lists every flag; unknown or positional arguments are rejected with exit code 2. Settings not marked with a flag below remain environment-only.
 
 Flag notes:
 - Flags use `--name=value`; boolean flags must be written `--multi-tenant=true` (the space-separated form is rejected).
 - Explicitly setting `--master-key=` empty falls back to the environment instead of disabling the vault; `--addr`, `--data-dir` and `--db` reject empty values.
 - Flags are visible to other local users through `ps` and `/proc/<pid>/cmdline`, and are preserved across self-update restarts. On shared hosts prefer environment variables or `--master-key-file` for `--admin-password`, `--master-key` and `--db-dsn`.
 - When the database is managed by the migration control state, `--db-driver`/`--db-dsn` only apply during credential rotation, exactly like their environment variables.
+
+**Configuration file**
+
+`--config <path>` points to a single YAML document with startup settings. Keys mirror the flag names:
+
+```yaml
+addr: ":8080"
+data-dir: /var/lib/pipewright
+db-driver: sqlite
+db: /var/lib/pipewright/pipewright.db
+# db-dsn: "user:pass@tcp(db:3306)/pipewright?parseTime=true"
+admin-username: admin
+# admin-password: change-me-please
+# master-key: "<base64-encoded 32 bytes>"
+# master-key-file: /etc/pipewright/master.key
+# multi-tenant: true
+# local-gitea-origin: http://localhost:3000
+# local-gitea-repos: team/demo.git,team/tools.git
+```
+
+The file sits below environment variables in precedence. Unknown keys, empty `addr`/`data-dir`/`db` values, invalid `db-driver` values, and booleans other than lowercase `true`/`false` are rejected at startup with exit code 2; an empty file is allowed. The file may contain secrets — restrict its permissions (for example `chmod 600`) and never commit it.
 
 **Core**
 

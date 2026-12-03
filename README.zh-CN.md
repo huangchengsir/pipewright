@@ -185,13 +185,34 @@ v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest �
 
 正常安装只需前两个(若跑在反代后面再加 `PIPEWRIGHT_PUBLIC_URL`),其余都有合理默认值。
 
-启动配置既可用命令行参数也可用环境变量提供，优先级为 **命令行参数 > 环境变量 > 默认值**。`./pipewright --help` 列出全部参数；未知参数或多余的位置参数会以退出码 2 拒绝启动。下表中未标注参数名的设置仍只支持环境变量。
+启动配置可用命令行参数、环境变量或 `--config` 指定的 YAML 文件提供，优先级为 **命令行参数 > 环境变量 > 配置文件 > 默认值**。`./pipewright --help` 列出全部参数；未知参数或多余的位置参数会以退出码 2 拒绝启动。下表中未标注参数名的设置仍只支持环境变量。
 
 参数说明：
 - 参数使用 `--name=value` 形式；布尔参数必须写成 `--multi-tenant=true`（空格分隔形式会被拒绝）。
 - 显式传 `--master-key=` 空值会回落环境变量而不是禁用保险库；`--addr`、`--data-dir`、`--db` 不接受空值。
 - 命令行参数可被本机其他用户通过 `ps` 与 `/proc/<pid>/cmdline` 看到，且自更新重启后会原样保留。多用户主机上建议对 `--admin-password`、`--master-key`、`--db-dsn` 使用环境变量或 `--master-key-file`。
 - 数据库由迁移控制态托管时，`--db-driver`/`--db-dsn` 仅在凭据轮换场景生效，语义与环境变量一致。
+
+**配置文件**
+
+`--config <路径>` 指定一个单文档 YAML 启动配置文件，键名与参数名一致：
+
+```yaml
+addr: ":8080"
+data-dir: /var/lib/pipewright
+db-driver: sqlite
+db: /var/lib/pipewright/pipewright.db
+# db-dsn: "user:pass@tcp(db:3306)/pipewright?parseTime=true"
+admin-username: admin
+# admin-password: change-me-please
+# master-key: "<base64 编码的 32 字节>"
+# master-key-file: /etc/pipewright/master.key
+# multi-tenant: true
+# local-gitea-origin: http://localhost:3000
+# local-gitea-repos: team/demo.git,team/tools.git
+```
+
+配置文件优先级低于环境变量。未知键、空的 `addr`/`data-dir`/`db` 值、非法 `db-driver`、以及非小写 `true`/`false` 的布尔值都会在启动时以退出码 2 拒绝；空文件允许。文件可能包含密钥，请限制权限（如 `chmod 600`）且不要提交到仓库。
 
 **核心**
 

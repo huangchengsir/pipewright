@@ -327,7 +327,7 @@ func TestParseCommandLineHelp(t *testing.T) {
 			t.Fatalf("%s: err = %v, want flag.ErrHelp", arg, err)
 		}
 		out := buf.String()
-		if !strings.Contains(out, "Usage: pipewright") || !strings.Contains(out, "PIPEWRIGHT_ADDR") {
+		if !strings.Contains(out, "Usage: pipewright") || !strings.Contains(out, "PIPEWRIGHT_ADDR") || !strings.Contains(out, "YAML startup settings file") {
 			t.Fatalf("%s: usage missing expected content:\n%s", arg, out)
 		}
 		if strings.Contains(out, "sentinel-secret") {
@@ -392,5 +392,256 @@ func TestValidDBDriver(t *testing.T) {
 		if got := ValidDBDriver(tc.driver); got != tc.want {
 			t.Fatalf("ValidDBDriver(%q) = %v, want %v", tc.driver, got, tc.want)
 		}
+	}
+}
+
+func writeStartupConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pipewright.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	return path
+}
+
+func TestParseCommandLineConfigFile(t *testing.T) {
+	clearStartupEnv(t)
+	raw, wantKey := validMasterKey(t, 11)
+	path := writeStartupConfig(t, `
+addr: ":18080"
+data-dir: /tmp/cfg-data
+db-driver: postgres
+db-dsn: postgres://cfg
+db: /tmp/cfg.db
+admin-username: cfgadmin
+admin-password: cfg-pass
+master-key: `+raw+`
+multi-tenant: true
+local-gitea-origin: http://localhost:3000
+local-gitea-repos: team/cfg.git
+`)
+
+	startup, err := parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	want := Config{
+		Addr:          ":18080",
+		DataDir:       "/tmp/cfg-data",
+		DBDriver:      "postgres",
+		DBDSN:         "postgres://cfg",
+		DBPath:        "/tmp/cfg.db",
+		AdminUsername: "cfgadmin",
+		AdminPassword: "cfg-pass",
+	}
+	if startup.Config != want {
+		t.Fatalf("Config = %+v, want %+v", startup.Config, want)
+	}
+	if startup.Mode != (MultiTenantMode{Enabled: true, Explicit: true}) {
+		t.Fatalf("Mode = %+v, want enabled", startup.Mode)
+	}
+	if startup.MasterKeyErr != nil || startup.MasterKey == nil || *startup.MasterKey != wantKey {
+		t.Fatalf("MasterKey = %v, err = %v, want file key", startup.MasterKey, startup.MasterKeyErr)
+	}
+	if startup.LocalGiteaOrigin != "http://localhost:3000" || startup.LocalGiteaRepos != "team/cfg.git" {
+		t.Fatalf("LocalGitea = %q/%q", startup.LocalGiteaOrigin, startup.LocalGiteaRepos)
+	}
+}
+
+func TestParseCommandLineConfigFileEmpty(t *testing.T) {
+	clearStartupEnv(t)
+	path := writeStartupConfig(t, "")
+
+	startup, err := parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	want := Config{
+		Addr:          DefaultAddr,
+		DataDir:       DefaultDataDir,
+		DBDriver:      DefaultDBDriver,
+		DBDSN:         "",
+		DBPath:        DefaultDBPath,
+		AdminUsername: DefaultAdminUsername,
+		AdminPassword: "",
+	}
+	if startup.Config != want {
+		t.Fatalf("Config = %+v, want defaults %+v", startup.Config, want)
+	}
+	if startup.Mode != (MultiTenantMode{}) {
+		t.Fatalf("Mode = %+v, want zero", startup.Mode)
+	}
+	if !errors.Is(startup.MasterKeyErr, ErrNoMasterKey) {
+		t.Fatalf("MasterKeyErr = %v, want ErrNoMasterKey", startup.MasterKeyErr)
+	}
+}
+
+func TestParseCommandLineConfigFilePrecedence(t *testing.T) {
+	// env 覆盖文件值。
+	clearStartupEnv(t)
+	path := writeStartupConfig(t, "addr: \":18080\"\nadmin-password: file-pass\ndb-dsn: file-dsn\n")
+	t.Setenv("PIPEWRIGHT_ADDR", ":19090")
+	t.Setenv("PIPEWRIGHT_ADMIN_PASSWORD", "env-pass")
+	startup, err := parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	if startup.Config.Addr != ":19090" || startup.Config.AdminPassword != "env-pass" {
+		t.Fatalf("Config = %+v, want env values", startup.Config)
+	}
+	if startup.Config.DBDSN != "file-dsn" {
+		t.Fatalf("DBDSN = %q, want file value", startup.Config.DBDSN)
+	}
+
+	// flag 覆盖 env 与文件值。
+	clearStartupEnv(t)
+	t.Setenv("PIPEWRIGHT_ADDR", ":19090")
+	startup, err = parseCommandLine(t, "--config="+path, "--addr=:17070")
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	if startup.Config.Addr != ":17070" {
+		t.Fatalf("Addr = %q, want flag value", startup.Config.Addr)
+	}
+}
+
+func TestParseCommandLineConfigFileMultiTenant(t *testing.T) {
+	cases := []struct {
+		name  string
+		env   string
+		envOn bool
+		file  string
+		args  []string
+		want  MultiTenantMode
+	}{
+		{name: "file true", file: "multi-tenant: true\n", want: MultiTenantMode{Enabled: true, Explicit: true}},
+		{name: "file false", file: "multi-tenant: false\n", want: MultiTenantMode{Explicit: true}},
+		{name: "file absent", file: "addr: \":18080\"\n", want: MultiTenantMode{}},
+		{name: "env true beats file false", env: "true", envOn: true, file: "multi-tenant: false\n", want: MultiTenantMode{Enabled: true, Explicit: true}},
+		{name: "flag false beats env and file", env: "true", envOn: true, file: "multi-tenant: true\n", args: []string{"--multi-tenant=false"}, want: MultiTenantMode{Explicit: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearStartupEnv(t)
+			if tc.envOn {
+				t.Setenv("PIPEWRIGHT_MULTI_TENANT", tc.env)
+			}
+			path := writeStartupConfig(t, tc.file)
+			args := append([]string{"--config=" + path}, tc.args...)
+			startup, err := parseCommandLine(t, args...)
+			if err != nil {
+				t.Fatalf("ParseCommandLine: %v", err)
+			}
+			if startup.Mode != tc.want {
+				t.Fatalf("Mode = %+v, want %+v", startup.Mode, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseCommandLineConfigFileMasterKey(t *testing.T) {
+	// 仅文件 master-key。
+	clearStartupEnv(t)
+	raw, wantKey := validMasterKey(t, 21)
+	path := writeStartupConfig(t, "master-key: "+raw+"\n")
+	startup, err := parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	if startup.MasterKeyErr != nil || startup.MasterKey == nil || *startup.MasterKey != wantKey {
+		t.Fatalf("MasterKey = %v, err = %v, want file key", startup.MasterKey, startup.MasterKeyErr)
+	}
+
+	// 仅文件 master-key-file。
+	clearStartupEnv(t)
+	keyPath := filepath.Join(t.TempDir(), "master.key")
+	if err := os.WriteFile(keyPath, []byte(raw+"\n"), 0o600); err != nil {
+		t.Fatalf("write master key file: %v", err)
+	}
+	path = writeStartupConfig(t, "master-key-file: "+keyPath+"\n")
+	startup, err = parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	if startup.MasterKeyErr != nil || startup.MasterKey == nil || *startup.MasterKey != wantKey {
+		t.Fatalf("MasterKey = %v, err = %v, want key file", startup.MasterKey, startup.MasterKeyErr)
+	}
+
+	// env key 覆盖文件 key。
+	clearStartupEnv(t)
+	envRaw, envKey := validMasterKey(t, 61)
+	fileRaw, _ := validMasterKey(t, 101)
+	t.Setenv("PIPEWRIGHT_MASTER_KEY", envRaw)
+	path = writeStartupConfig(t, "master-key: "+fileRaw+"\n")
+	startup, err = parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	if startup.MasterKeyErr != nil || startup.MasterKey == nil || *startup.MasterKey != envKey {
+		t.Fatalf("MasterKey = %v, err = %v, want env key", startup.MasterKey, startup.MasterKeyErr)
+	}
+
+	// flag key 覆盖 env 与文件。
+	clearStartupEnv(t)
+	flagRaw, flagKey := validMasterKey(t, 141)
+	startup, err = parseCommandLine(t, "--config="+path, "--master-key="+flagRaw)
+	if err != nil {
+		t.Fatalf("ParseCommandLine: %v", err)
+	}
+	if startup.MasterKeyErr != nil || startup.MasterKey == nil || *startup.MasterKey != flagKey {
+		t.Fatalf("MasterKey = %v, err = %v, want flag key", startup.MasterKey, startup.MasterKeyErr)
+	}
+
+	// 文件中的非法 key 与 env 一致:非致命,仅记录错误。
+	clearStartupEnv(t)
+	path = writeStartupConfig(t, "master-key: not-valid-base64\n")
+	startup, err = parseCommandLine(t, "--config="+path)
+	if err != nil {
+		t.Fatalf("ParseCommandLine must not fail on bad key: %v", err)
+	}
+	if startup.MasterKeyErr == nil || startup.MasterKey != nil {
+		t.Fatalf("MasterKey = %v, err = %v, want decode error", startup.MasterKey, startup.MasterKeyErr)
+	}
+}
+
+func TestParseCommandLineConfigFileErrors(t *testing.T) {
+	cases := []struct {
+		name     string
+		content  string
+		missing  bool
+		emptyArg bool
+		want     string
+	}{
+		{name: "missing file", missing: true, want: "read config file"},
+		{name: "empty --config", emptyArg: true, want: "--config must not be empty"},
+		{name: "unknown key", content: "nope: 1\n", want: "nope"},
+		{name: "empty addr", content: "addr: \"\"\n", want: "addr must not be empty"},
+		{name: "empty data-dir", content: "data-dir: \"  \"\n", want: "data-dir must not be empty"},
+		{name: "invalid driver", content: "db-driver: oracle\n", want: "oracle"},
+		{name: "loose bool", content: "multi-tenant: yes\n", want: "must be true or false"},
+		{name: "multiple documents", content: "addr: \":1\"\n---\naddr: \":2\"\n", want: "single YAML document"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearStartupEnv(t)
+			arg := "--config="
+			switch {
+			case tc.emptyArg:
+			case tc.missing:
+				arg = "--config=" + filepath.Join(t.TempDir(), "absent.yaml")
+			default:
+				arg = "--config=" + writeStartupConfig(t, tc.content)
+			}
+			_, err := parseCommandLine(t, arg)
+			if err == nil {
+				t.Fatalf("want error mentioning %q, got nil", tc.want)
+			}
+			if errors.Is(err, flag.ErrHelp) {
+				t.Fatalf("want config error, got ErrHelp")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not mention %q", err, tc.want)
+			}
+		})
 	}
 }

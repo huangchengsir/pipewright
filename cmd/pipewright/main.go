@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	log "github.com/huangchengsir/pipewright/internal/logging"
 	"github.com/huangchengsir/pipewright/internal/maintenance"
@@ -97,15 +98,21 @@ func runPlatform() (restart func()) {
 		}
 	}
 
-	requestedMode, modeErr := config.LoadMultiTenantMode()
-	if modeErr != nil {
-		log.Fatalf("config: %v", modeErr)
+	// 命令行参数必须先于任何配置读取/副作用解析;优先级 flag > env > 默认值。
+	startup, cliErr := config.ParseCommandLine(os.Args[1:], os.Stdout)
+	if errors.Is(cliErr, flag.ErrHelp) {
+		return // 用法已写 stdout,正常退出
 	}
-	if err := gitauth.ConfigureLocalGitea(os.Getenv("PIPEWRIGHT_LOCAL_GITEA_ORIGIN"), os.Getenv("PIPEWRIGHT_LOCAL_GITEA_REPOS")); err != nil {
+	if cliErr != nil {
+		fmt.Fprintln(os.Stderr, cliErr)
+		os.Exit(2)
+	}
+
+	if err := gitauth.ConfigureLocalGitea(startup.LocalGiteaOrigin, startup.LocalGiteaRepos); err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	cfg := config.Load()
-	masterKey, masterKeyErr := config.LoadMasterKey()
+	cfg := startup.Config
+	masterKey, masterKeyErr := startup.MasterKey, startup.MasterKeyErr
 	currentDatabase, recoveryRuntime, bootErr := databaseBoot(&cfg, masterKey)
 	if bootErr != nil {
 		log.Fatalf("[database] control state or database identity unavailable; business startup blocked")
@@ -183,7 +190,7 @@ func runPlatform() (restart func()) {
 	if err := authSvc.Bootstrap(cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		log.Fatalf("auth bootstrap: %v", err)
 	}
-	access, accessErr := assembleAccess(context.Background(), st.DB, authSvc, requestedMode, tenancyRuntimeCoverageReady)
+	access, accessErr := assembleAccess(context.Background(), st.DB, authSvc, startup.Mode, tenancyRuntimeCoverageReady)
 	if accessErr != nil {
 		log.Fatalf("[access] cannot start with requested mode: %v", accessErr)
 	}

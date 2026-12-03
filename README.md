@@ -230,21 +230,29 @@ when its CDN does not supply a usable ETag or honor Range requests.
 
 The v2 node supports digest-pinned image updates, YAML, Helm 4.3.1 and progressive releases through local Linux Docker or a pinned SSH executor. Exact resource grants, frozen inputs, human approval, workload/Pod/container checks and explicit probes govern execution; uncertain writes are never automatically replayed. Assemble a verified v2 tool image in your existing registry as described in the [release suite guide](docs/kubernetes-release-suite.md). Existing v1 nodes keep the [legacy image update behavior](docs/kubernetes-deploy.md). [MCP configuration](docs/mcp.md#kubernetes-configuration-tools) uses explicit new grants and human review.
 
-### Configuration (environment variables)
+### Configuration (flags and environment variables)
 
 A normal install only needs the first two (plus `PIPEWRIGHT_PUBLIC_URL` if you run behind a reverse proxy); everything else has a sane default.
+
+Startup settings can be supplied either as command-line flags or as environment variables, with precedence **flags > environment variables > defaults**. `./pipewright --help` lists every flag; unknown or positional arguments are rejected with exit code 2. Settings not marked with a flag below remain environment-only.
+
+Flag notes:
+- Flags use `--name=value`; boolean flags must be written `--multi-tenant=true` (the space-separated form is rejected).
+- Explicitly setting `--master-key=` empty falls back to the environment instead of disabling the vault; `--addr`, `--data-dir` and `--db` reject empty values.
+- Flags are visible to other local users through `ps` and `/proc/<pid>/cmdline`, and are preserved across self-update restarts. On shared hosts prefer environment variables or `--master-key-file` for `--admin-password`, `--master-key` and `--db-dsn`.
+- When the database is managed by the migration control state, `--db-driver`/`--db-dsn` only apply during credential rotation, exactly like their environment variables.
 
 **Core**
 
 | Variable | Description | Default |
 |---|---|---|
-| `PIPEWRIGHT_ADMIN_PASSWORD` | Admin password on first launch | none (must be set) |
-| `PIPEWRIGHT_MASTER_KEY` | Credential vault master key (base64-encoded 32 bytes); or use `PIPEWRIGHT_MASTER_KEY_FILE` to point to a file | vault disabled if unset |
-| `PIPEWRIGHT_ADDR` | HTTP listen address | `:8080` |
+| `PIPEWRIGHT_ADMIN_PASSWORD` (`--admin-password`) | Admin password on first launch | none (must be set) |
+| `PIPEWRIGHT_MASTER_KEY` (`--master-key`) | Credential vault master key (base64-encoded 32 bytes); or use `PIPEWRIGHT_MASTER_KEY_FILE` (`--master-key-file`) to point to a file | vault disabled if unset |
+| `PIPEWRIGHT_ADDR` (`--addr`) | HTTP listen address | `:8080` |
 | `PIPEWRIGHT_OPS_CHAT_MODELS` | Optional comma-separated list of up to 31 additional model IDs for the AI operations assistant. All use the AI endpoint and credentials configured in Settings. Changes take effect after restart | configured default model only |
-| `PIPEWRIGHT_DATA_DIR` | Persistent process-identity directory for Kubernetes restart recovery; keep it stable across restarts | `.pipewright` |
+| `PIPEWRIGHT_DATA_DIR` (`--data-dir`) | Persistent process-identity directory for Kubernetes restart recovery; keep it stable across restarts | `.pipewright` |
 | `PIPEWRIGHT_PUBLIC_URL` | Externally reachable base URL (e.g. `https://ci.example.com`). Required for webhook callbacks, OAuth redirects, signed approval links in notifications, and PR status links | none |
-| `PIPEWRIGHT_ADMIN_USERNAME` | Admin username on first launch | `admin` |
+| `PIPEWRIGHT_ADMIN_USERNAME` (`--admin-username`) | Admin username on first launch | `admin` |
 | `PIPEWRIGHT_TRUST_PROXY` | Trust the first `X-Forwarded-For` hop as the audit client IP (`1`/`true`/`yes`/`on`). Leave off unless a trusted reverse proxy sits in front — otherwise anyone can forge audit source IPs | off |
 | `PIPEWRIGHT_RELEASE_REPO` | GitHub repo queried for update checks (change it for a fork) | `huangchengsir/pipewright` |
 | `PIPEWRIGHT_GITEE_RELEASE_REPO` | Explicit public Gitee release mirror (`owner/repository`); enables the Gitee source | unavailable when unset |
@@ -268,9 +276,9 @@ See [database deployment and migration](docs/database-migration.md) for connecti
 
 | Variable | Description | Default |
 |---|---|---|
-| `PIPEWRIGHT_DB_DRIVER` | `sqlite`, `mysql`, `postgres`, `sqlserver`, or `dm` (private driver build) | `sqlite` |
-| `PIPEWRIGHT_DB` | SQLite database path (when driver=sqlite) | `pipewright.db` |
-| `PIPEWRIGHT_DB_DSN` | Driver connection string; required for server databases | none |
+| `PIPEWRIGHT_DB_DRIVER` (`--db-driver`) | `sqlite`, `mysql`, `postgres`, `sqlserver`, or `dm` (private driver build) | `sqlite` |
+| `PIPEWRIGHT_DB` (`--db`) | SQLite database path (when driver=sqlite) | `pipewright.db` |
+| `PIPEWRIGHT_DB_DSN` (`--db-dsn`) | Driver connection string; required for server databases | none |
 
 **Runs & builds**
 
@@ -290,7 +298,7 @@ See [database deployment and migration](docs/database-migration.md) for connecti
 
 #### Gitea on the same machine
 
-For a native deployment with Pipewright and Gitea on the same machine, set these variables in the Pipewright service environment and restart Pipewright:
+For a native deployment with Pipewright and Gitea on the same machine, set these variables in the Pipewright service environment (or pass `--local-gitea-origin` / `--local-gitea-repos`) and restart Pipewright:
 
     PIPEWRIGHT_LOCAL_GITEA_ORIGIN=http://localhost:3000
     PIPEWRIGHT_LOCAL_GITEA_REPOS=team/demo.git,team/tools.git

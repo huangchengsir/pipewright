@@ -181,21 +181,29 @@ make build          # 前端构建 → go:embed → 单个静态二进制 ./pipe
 
 v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest 更新、YAML、Helm 4.3.1 和分批发布。精确资源授权、冻结输入、人工审批、工作负载/Pod/容器检查与显式探测共同决定执行和完结，未知写入不会自动重发。请按 [发布套件指南](docs/kubernetes-release-suite.md) 在既有仓库中准备经核验的工具镜像；原 v1 节点继续遵循 [旧版镜像更新规则](docs/kubernetes-deploy.md)。[MCP 配置](docs/mcp.md#kubernetes-configuration-tools) 使用新显式授权和人工审阅。
 
-### 配置(环境变量)
+### 配置(命令行参数与环境变量)
 
 正常安装只需前两个(若跑在反代后面再加 `PIPEWRIGHT_PUBLIC_URL`),其余都有合理默认值。
+
+启动配置既可用命令行参数也可用环境变量提供，优先级为 **命令行参数 > 环境变量 > 默认值**。`./pipewright --help` 列出全部参数；未知参数或多余的位置参数会以退出码 2 拒绝启动。下表中未标注参数名的设置仍只支持环境变量。
+
+参数说明：
+- 参数使用 `--name=value` 形式；布尔参数必须写成 `--multi-tenant=true`（空格分隔形式会被拒绝）。
+- 显式传 `--master-key=` 空值会回落环境变量而不是禁用保险库；`--addr`、`--data-dir`、`--db` 不接受空值。
+- 命令行参数可被本机其他用户通过 `ps` 与 `/proc/<pid>/cmdline` 看到，且自更新重启后会原样保留。多用户主机上建议对 `--admin-password`、`--master-key`、`--db-dsn` 使用环境变量或 `--master-key-file`。
+- 数据库由迁移控制态托管时，`--db-driver`/`--db-dsn` 仅在凭据轮换场景生效，语义与环境变量一致。
 
 **核心**
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `PIPEWRIGHT_ADMIN_PASSWORD` | 首次启动管理员口令 | 无(须设置) |
-| `PIPEWRIGHT_MASTER_KEY` | 凭据保险库主密钥(base64 的 32 字节);或用 `PIPEWRIGHT_MASTER_KEY_FILE` 指文件 | 未配则保险库禁用 |
-| `PIPEWRIGHT_ADDR` | HTTP 监听地址 | `:8080` |
+| `PIPEWRIGHT_ADMIN_PASSWORD`（`--admin-password`） | 首次启动管理员口令 | 无(须设置) |
+| `PIPEWRIGHT_MASTER_KEY`（`--master-key`） | 凭据保险库主密钥(base64 的 32 字节);或用 `PIPEWRIGHT_MASTER_KEY_FILE`（`--master-key-file`）指文件 | 未配则保险库禁用 |
+| `PIPEWRIGHT_ADDR`（`--addr`） | HTTP 监听地址 | `:8080` |
 | `PIPEWRIGHT_OPS_CHAT_MODELS` | AI 运维助手可选的额外模型 ID，逗号分隔，最多 31 个。使用设置中当前的 AI 连接与凭据，重启后生效 | 仅当前默认模型 |
-| `PIPEWRIGHT_DATA_DIR` | Kubernetes 重启恢复使用的持久进程身份目录，重启前后保持路径和内容稳定 | `.pipewright` |
+| `PIPEWRIGHT_DATA_DIR`（`--data-dir`） | Kubernetes 重启恢复使用的持久进程身份目录，重启前后保持路径和内容稳定 | `.pipewright` |
 | `PIPEWRIGHT_PUBLIC_URL` | 外部可访问的基址(如 `https://ci.example.com`)。webhook 回调、OAuth 回跳、通知里的签名审批链接、PR 状态跳转链接都需要它 | 无 |
-| `PIPEWRIGHT_ADMIN_USERNAME` | 首次启动管理员用户名 | `admin` |
+| `PIPEWRIGHT_ADMIN_USERNAME`（`--admin-username`） | 首次启动管理员用户名 | `admin` |
 | `PIPEWRIGHT_TRUST_PROXY` | 采信 `X-Forwarded-For` 首段作为审计来源 IP(`1`/`true`/`yes`/`on`)。除非前面确有可信反代,否则别开 —— 否则任意客户端都能伪造审计来源 IP | 关 |
 | `PIPEWRIGHT_RELEASE_REPO` | 检查更新所查的 GitHub 仓库(fork 可改) | `huangchengsir/pipewright` |
 | `PIPEWRIGHT_GITEE_RELEASE_REPO` | 显式配置公开 Gitee 发布镜像 `owner/repository` | 未配则不可用 |
@@ -207,9 +215,9 @@ v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest �
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `PIPEWRIGHT_DB_DRIVER` | 数据库驱动:`sqlite` 或 `mysql` | `sqlite` |
-| `PIPEWRIGHT_DB` | SQLite 数据库路径(driver=sqlite 时) | `pipewright.db` |
-| `PIPEWRIGHT_DB_DSN` | MySQL DSN(driver=mysql 时必填) | 无 |
+| `PIPEWRIGHT_DB_DRIVER`（`--db-driver`） | 数据库驱动:`sqlite` 或 `mysql` | `sqlite` |
+| `PIPEWRIGHT_DB`（`--db`） | SQLite 数据库路径(driver=sqlite 时) | `pipewright.db` |
+| `PIPEWRIGHT_DB_DSN`（`--db-dsn`） | MySQL DSN(driver=mysql 时必填) | 无 |
 
 **运行与构建**
 
@@ -229,7 +237,7 @@ v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest �
 
 #### 同机 Gitea
 
-Pipewright 和 Gitea 在同一台机器原生运行时，在 Pipewright 服务环境中设置以下变量，然后重启 Pipewright。
+Pipewright 和 Gitea 在同一台机器原生运行时，在 Pipewright 服务环境中设置以下变量（或改用 `--local-gitea-origin` / `--local-gitea-repos` 参数），然后重启 Pipewright。
 
     PIPEWRIGHT_LOCAL_GITEA_ORIGIN=http://localhost:3000
     PIPEWRIGHT_LOCAL_GITEA_REPOS=team/demo.git,team/tools.git

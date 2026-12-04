@@ -258,3 +258,115 @@ func TestRemoteResourceVerifierChecksBindingMarkerAndAbsence(t *testing.T) {
 		t.Fatal("late-create risk erased", gone, e)
 	}
 }
+
+type cancelToolchainCommander struct {
+	*ownedResourceCommander
+	cancel      context.CancelFunc
+	leave       bool
+	lostInspect bool
+	rmRace      bool
+}
+
+func (c *cancelToolchainCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(string, string)) (int, error) {
+	if args[0] == "run" {
+		if c.leave {
+			containerName, owner := "", ""
+			for i := range args {
+				if args[i] == "--name" && i+1 < len(args) {
+					containerName = args[i+1]
+				}
+				if args[i] == "--label" && i+1 < len(args) {
+					owner = strings.TrimPrefix(args[i+1], serviceOwnerLabel+"=")
+				}
+			}
+			if c.objects == nil {
+				c.objects = map[string]resourceObject{}
+			}
+			c.objects[containerName] = resourceObject{strings.Repeat("c", 64), owner, "container"}
+		}
+		c.cancel()
+		return -1, context.Canceled
+	}
+	if c.rmRace && args[0] == "rm" {
+		for objectName, o := range c.objects {
+			if o.id == args[len(args)-1] {
+				delete(c.objects, objectName)
+			}
+		}
+		return 1, errors.New("removal already in progress")
+	}
+	return c.ownedResourceCommander.Stream(ctx, name, args, stdin, onLine)
+}
+
+func (c *cancelToolchainCommander) Run(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
+	if c.lostInspect && len(args) > 0 && args[0] == "inspect" {
+		return "", "", -1, errors.New("daemon unreachable")
+	}
+	return c.ownedResourceCommander.Run(ctx, name, args, stdin)
+}
+
+func TestRecoveryToolchainCancelDrainsKnownContainer(t *testing.T) {
+	for _, present := range []bool{true, false} {
+		t.Run(map[bool]string{true: "container-present", false: "container-absent"}[present], func(t *testing.T) {
+			h, ctx, d, c := resourceDriverFixture(t)
+			ctx, cancel := context.WithCancel(ctx)
+			cc := &cancelToolchainCommander{ownedResourceCommander: c, cancel: cancel, leave: present}
+			d.cmdr = cc
+			code, err := d.runOwnedToolchain(ctx, []string{"run", "--rm", "fixture"}, []string{"run", "--rm", "fixture"}, nil)
+			if code != -1 || !errors.Is(err, context.Canceled) {
+				t.Fatal(code, err)
+			}
+			records, err := h.s.Resources(context.Background(), "root")
+			if err != nil || len(records) != 1 {
+				t.Fatal(records, err)
+			}
+			if records[0].State != "drained" || records[0].Ref.CreationUnknown {
+				t.Fatalf("canceled toolchain not drained: %+v", records[0])
+			}
+			wantRemoves := 0
+			if present {
+				wantRemoves = 1
+			}
+			if c.removes != wantRemoves {
+				t.Fatalf("removes=%d want %d", c.removes, wantRemoves)
+			}
+		})
+	}
+}
+
+func TestRecoveryToolchainCancelKeepsUnknownWhenInspectFails(t *testing.T) {
+	h, ctx, d, c := resourceDriverFixture(t)
+	ctx, cancel := context.WithCancel(ctx)
+	cc := &cancelToolchainCommander{ownedResourceCommander: c, cancel: cancel, leave: true, lostInspect: true}
+	d.cmdr = cc
+	if code, err := d.runOwnedToolchain(ctx, []string{"run", "--rm", "fixture"}, []string{"run", "--rm", "fixture"}, nil); code != -1 || !errors.Is(err, context.Canceled) {
+		t.Fatal(code, err)
+	}
+	records, err := h.s.Resources(context.Background(), "root")
+	if err != nil || len(records) != 1 {
+		t.Fatal(records, err)
+	}
+	if !records[0].Ref.CreationUnknown || records[0].State != "outcome_unknown" {
+		t.Fatalf("lost inspect must stay unknown: %+v", records[0])
+	}
+	if c.removes != 0 {
+		t.Fatalf("removes=%d", c.removes)
+	}
+}
+
+func TestRecoveryToolchainCancelDrainsAfterRemovalRace(t *testing.T) {
+	h, ctx, d, c := resourceDriverFixture(t)
+	ctx, cancel := context.WithCancel(ctx)
+	cc := &cancelToolchainCommander{ownedResourceCommander: c, cancel: cancel, leave: true, rmRace: true}
+	d.cmdr = cc
+	if code, err := d.runOwnedToolchain(ctx, []string{"run", "--rm", "fixture"}, []string{"run", "--rm", "fixture"}, nil); code != -1 || !errors.Is(err, context.Canceled) {
+		t.Fatal(code, err)
+	}
+	records, err := h.s.Resources(context.Background(), "root")
+	if err != nil || len(records) != 1 {
+		t.Fatal(records, err)
+	}
+	if records[0].State != "drained" || records[0].Ref.CreationUnknown {
+		t.Fatalf("removal race not drained: %+v", records[0])
+	}
+}

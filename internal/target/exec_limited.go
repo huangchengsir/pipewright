@@ -178,7 +178,7 @@ func (s *service) withPinnedCredential(ctx context.Context, approved ConnectionS
 		return ErrVaultUnconfigured
 	}
 	var sealed []byte
-	err := s.db.QueryRowContext(ctx, "SELECT ciphertext FROM credentials WHERE id = ?", approved.Server.CredentialID).Scan(&sealed)
+	err := configstate.Queryer(ctx, s.db).QueryRowContext(ctx, "SELECT ciphertext FROM credentials WHERE id = ?", approved.Server.CredentialID).Scan(&sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCredentialNotFound
 	}

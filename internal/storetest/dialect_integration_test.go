@@ -11,6 +11,8 @@ import (
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
+const expectedMigrations = 73
+
 // TestMigrationsApplied 验证两方言都把全部迁移跑完、计数与文件数一致、且重开幂等。
 func TestMigrationsApplied(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
@@ -19,7 +21,6 @@ func TestMigrationsApplied(t *testing.T) {
 		if err := st.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations`).Scan(&n); err != nil {
 			t.Fatalf("count migrations: %v", err)
 		}
-		const expectedMigrations = 71
 		if n != expectedMigrations {
 			t.Fatalf("应用迁移数 = %d, 期望 %d", n, expectedMigrations)
 		}

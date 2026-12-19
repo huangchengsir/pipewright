@@ -16,6 +16,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/artifactstore"
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/productrelease"
 	"github.com/huangchengsir/pipewright/internal/store"
@@ -32,11 +33,20 @@ type Config struct {
 
 // Service 读写保留配置并执行清理(经参数化 SQL 触库)。
 type Service struct {
-	db *sql.DB
+	db             *sql.DB
+	artifacts      *artifactstore.Store
+	runtimeCleanup func(context.Context, configstate.DBTX, string, bool) ([]CleanupResource, error)
 }
 
 // NewService 构造保留服务。
 func NewService(db *sql.DB) *Service { return &Service{db: db} }
+
+func (s *Service) WithManualResources(artifacts *artifactstore.Store,
+	cleanRuntime func(context.Context, configstate.DBTX, string, bool) ([]CleanupResource, error),
+) *Service {
+	s.artifacts, s.runtimeCleanup = artifacts, cleanRuntime
+	return s
+}
 
 // ReadConfiguration is the interactive administrator-only configuration read.
 // GetConfig remains the internal scheduler's policy input, not an HTTP entry point.
@@ -220,21 +230,7 @@ func (s *Service) deleteChunk(ctx context.Context, ids []string) (int, error) {
 			if held {
 				continue
 			}
-			var holds int
-			err = q.QueryRowContext(txctx, `SELECT
-			 (SELECT COUNT(*) FROM project_activity WHERE run_id=? AND released_at IS NULL)+
-			 (SELECT COUNT(*) FROM run_retry_refs WHERE producer_attempt_id=? AND owner_attempt_id<>? AND released_at IS NULL)+
-			 (SELECT COUNT(*) FROM run_retry_nodes WHERE attempt_id=? AND status IN ('running','outcome_unknown'))+
-			 (SELECT COUNT(*) FROM run_retry_dispatch WHERE attempt_id=? AND state IN ('pending','dispatching','accepted','running','outcome_unknown'))+
-			 (SELECT COUNT(*) FROM run_retry_resources WHERE attempt_id=? AND state<>'drained')+
-			 (SELECT COUNT(*) FROM run_retry_external_targets WHERE attempt_id=? AND state IN ('running','outcome_unknown'))+
-			 (SELECT COUNT(*) FROM run_retry_lineages WHERE active_attempt_id=?)+
-             (SELECT COUNT(*) FROM k8s_operations o WHERE o.run_id=? AND
-               (o.owner_fenced=0 OR o.cleanup_state<>'verified' OR
-                (o.retired=0 AND o.business_state IN ('not_dispatched','submitted','outcome_unknown')) OR
-                EXISTS(SELECT 1 FROM k8s_workload_holds h WHERE h.operation_id=o.id) OR
-                EXISTS(SELECT 1 FROM k8s_runtime_leases l WHERE l.source_operation_id=o.id AND l.cleanup_state<>'verified')))
-             `, id, id, id, id, id, id, id, id, id).Scan(&holds)
+			holds, err := runCleanupHolds(txctx, q, id)
 			if err != nil {
 				return err
 			}
@@ -251,28 +247,11 @@ func (s *Service) deleteChunk(ctx context.Context, ids []string) (int, error) {
 				}
 				continue
 			}
-			for _, table := range nonCascadeChildTables {
-				if _, err = q.ExecContext(txctx, "DELETE FROM "+table+" WHERE run_id=?", id); err != nil {
-					return err
-				}
-			}
-			result, err := q.ExecContext(txctx, "DELETE FROM pipeline_runs WHERE id=? AND status IN ('success','failed')", id)
-			if err != nil {
-				return err
-			}
-			n, err := result.RowsAffected()
+			n, err := deleteRunRows(txctx, q, id)
 			if err != nil {
 				return err
 			}
 			deleted += int(n)
-			if n > 0 {
-				if _, err = q.ExecContext(txctx, `DELETE FROM access_ownership WHERE resource_kind='run' AND resource_id=?`, id); err != nil {
-					return err
-				}
-				if _, err = q.ExecContext(txctx, "UPDATE run_retry_refs SET released_at=? WHERE owner_attempt_id=? AND released_at IS NULL", time.Now().UnixMilli(), id); err != nil {
-					return err
-				}
-			}
 		}
 		return nil
 	})
@@ -280,4 +259,25 @@ func (s *Service) deleteChunk(ctx context.Context, ids []string) (int, error) {
 		return 0, err
 	}
 	return deleted, nil
+}
+
+func deleteRunRows(ctx context.Context, q configstate.DBTX, id string) (int64, error) {
+	for _, table := range nonCascadeChildTables {
+		if _, err := q.ExecContext(ctx, "DELETE FROM "+table+" WHERE run_id=?", id); err != nil {
+			return 0, err
+		}
+	}
+	result, err := q.ExecContext(ctx, "DELETE FROM pipeline_runs WHERE id=? AND status IN ('success','failed')", id)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return n, err
+	}
+	if _, err = q.ExecContext(ctx, "DELETE FROM access_ownership WHERE resource_kind='run' AND resource_id=?", id); err != nil {
+		return 0, err
+	}
+	_, err = q.ExecContext(ctx, "UPDATE run_retry_refs SET released_at=? WHERE owner_attempt_id=? AND released_at IS NULL", time.Now().UnixMilli(), id)
+	return n, err
 }

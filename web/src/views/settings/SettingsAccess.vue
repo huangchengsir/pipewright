@@ -30,6 +30,7 @@ import {
   type Role,
   type RoleInput,
   type Team,
+  type TeamDeletionPlan,
 } from "../../api/access";
 const { t, te, locale } = useI18n();
 const session = useSessionStore(),
@@ -40,6 +41,58 @@ const teams = ref<Team[]>([]),
   roles = ref<Role[]>([]),
   members = ref<Member[]>([]);
 const permissionStore = usePermissionStore();
+const deletionDialog = ref<HTMLDialogElement>();
+const deletionPlan = ref<TeamDeletionPlan>();
+const confirmedTeamName = ref("");
+const deletionError = ref("");
+const deletionDependencies = computed(() => {
+  const plan = deletionPlan.value;
+  if (!plan) return [];
+  return (["members", "projects", "ownedResources", "environmentBindings", "executionNodes", "executionGrants", "releaseRecords"] as const)
+    .filter(kind => plan[kind] > 0)
+    .map(kind => ({ kind, count: plan[kind] }));
+});
+
+async function previewTeamDeletion() {
+  const generation = identityGeneration;
+  const team = teamId.value;
+  if (!isAdmin.value || !team || busy.value || !(await allowDiscard())) return;
+  if (!currentIdentity(generation) || !isAdmin.value || team !== teamId.value || busy.value) return;
+  busy.value = true;
+  confirmedTeamName.value = "";
+  deletionError.value = "";
+  deletionPlan.value = undefined;
+  try {
+    const plan = await access.previewTeamDeletion(team);
+    if (!currentIdentity(generation) || !isAdmin.value || team !== teamId.value) return;
+    deletionPlan.value = plan;
+    deletionDialog.value?.showModal();
+  } catch (err) {
+    if (currentIdentity(generation)) error.value = problem(err);
+  } finally {
+    if (currentIdentity(generation)) busy.value = false;
+  }
+}
+
+async function confirmTeamDeletion() {
+  const plan = deletionPlan.value;
+  const generation = identityGeneration;
+  if (!isAdmin.value || busy.value || !plan?.canDelete || plan.id !== teamId.value || confirmedTeamName.value !== plan.name) return;
+  busy.value = true;
+  deletionError.value = "";
+  try {
+    await access.deleteTeam(plan, confirmedTeamName.value);
+    if (!currentIdentity(generation)) return;
+    deletionDialog.value?.close();
+    await initialize();
+  } catch (err) {
+    if (!currentIdentity(generation)) return;
+    deletionPlan.value = undefined;
+    deletionError.value = problem(err);
+  } finally {
+    if (currentIdentity(generation)) busy.value = false;
+  }
+}
 watch(teamId, (value) => permissionStore.setTeam(value), {flush:"sync"});
 const catalog = ref<Action[]>([]),
   choices = ref<Choices>({ projects: [], environments: [] });
@@ -762,6 +815,7 @@ onBeforeUnmount(() => {
   credential.value = null;
   formDialog.value?.close();
   credentialDialog.value?.close();
+  deletionDialog.value?.close();
 });
 onMounted(initialize);
 </script>
@@ -789,6 +843,9 @@ onMounted(initialize);
         :disabled="busy || loading"
         @update:model-value="switchTeam"
       />
+      <AppButton v-if="isAdmin && teamId" variant="ghost" :disabled="busy || loading" @click="previewTeamDeletion">
+        {{ t("issueCapabilities.deleteTeam") }}
+      </AppButton>
       <div class="access-tabs" :aria-label="t('access.section')">
         <button
           v-if="capabilities['member.read']"
@@ -1300,6 +1357,33 @@ onMounted(initialize);
       </div>
     </template>
 
+    <dialog ref="deletionDialog" class="access-dialog settings-dialog" aria-labelledby="team-deletion-title" @cancel.prevent="!busy && deletionDialog?.close()">
+      <form @submit.prevent="confirmTeamDeletion">
+        <div class="dialog-body">
+          <h3 id="team-deletion-title">{{ t("issueCapabilities.deleteTeam") }}</h3>
+          <p v-if="deletionError" role="alert">{{ deletionError }}</p>
+          <template v-if="deletionPlan">
+            <p>{{ deletionPlan.name }}</p>
+            <p v-if="deletionPlan.defaultTeam">{{ t("issueCapabilities.defaultTeamProtected") }}</p>
+            <ul v-if="deletionDependencies.length">
+              <li v-for="{ kind, count } in deletionDependencies" :key="kind">
+                {{ t(`issueCapabilities.${kind}`) }} · {{ count }}
+              </li>
+            </ul>
+            <label v-if="deletionPlan.canDelete">
+              {{ t("issueCapabilities.confirmTeamName") }}
+              <input v-model="confirmedTeamName" autocomplete="off" :disabled="busy" />
+            </label>
+          </template>
+          <div>
+            <AppButton type="button" variant="ghost" :disabled="busy" @click="deletionDialog?.close()">{{ t("access.close") }}</AppButton>
+            <AppButton v-if="deletionPlan?.canDelete" type="submit" :disabled="busy || confirmedTeamName !== deletionPlan.name">
+              {{ t("issueCapabilities.deleteTeam") }}
+            </AppButton>
+          </div>
+        </div>
+      </form>
+    </dialog>
     <dialog
       ref="formDialog"
       class="access-dialog settings-dialog"

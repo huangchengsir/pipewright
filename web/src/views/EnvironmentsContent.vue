@@ -40,6 +40,8 @@ import StatusBadge from "../components/ui/StatusBadge.vue";
 import AppSelect from "../components/ui/AppSelect.vue";
 import "../styles/kubernetes.css";
 import ReleaseGuardPanel from "../components/run/ReleaseGuardPanel.vue";
+import IntegrationZonePanel from "../components/IntegrationZonePanel.vue";
+import { useSessionStore } from "../stores/session";
 
 type LoadState = "idle" | "loading" | "error";
 
@@ -48,6 +50,7 @@ const router = useRouter();
 const confirm = useConfirm();
 const toast = useToast();
 const permissions = usePermissionStore();
+const session = useSessionStore();
 function rollbackPermission(tl:EnvironmentTimeline) { return {action:"release.rollback",resourceId:tl.environmentId??"",environmentId:tl.environmentId??""}; }
 const { t } = useI18n();
 
@@ -255,6 +258,7 @@ onMounted(() => {
     </div>
 
     <!-- No project selected -->
+    <IntegrationZonePanel v-if="projectId && session.user && (!session.user.multiTenant || session.user.instanceAdmin)" :key="projectId" :project-id="projectId" />
     <EmptyState
       v-if="!projectId"
       :title="t('environments.emptySelectTitle')"

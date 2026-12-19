@@ -199,11 +199,15 @@ it('retries failed trigger reads only for the captured project and denies retain
 it('copies the scoped webhook URL and one-time result only while the corresponding access is active',async()=>{
  const writeText=vi.fn().mockResolvedValue(undefined);
  vi.stubGlobal('navigator',Object.assign(Object.create(navigator),{clipboard:{writeText}}));
+ mocks.getTrigger.mockResolvedValueOnce({...trigger,githubWebhookUrl:'/api/webhooks/github/synthetic-endpoint'});
  try{
   const w=render(TriggersPanel);
   await settle();
   await w.get('.url-action-btn').trigger('click');
   expect(writeText).toHaveBeenLastCalledWith('/api/webhooks/synthetic-endpoint');
+  await w.get('.webhook-providers button:nth-child(2)').trigger('click');
+  await w.get('.url-action-btn').trigger('click');
+  expect(writeText).toHaveBeenLastCalledWith(window.location.origin + '/api/webhooks/github/synthetic-endpoint');
   await w.get('.secret-wrap>.btn-mini').trigger('click');
   await w.get('.btn-danger').trigger('click');
   await settle();
@@ -213,7 +217,7 @@ it('copies the scoped webhook URL and one-time result only while the correspondi
   usePermissionStore().reject('team-a',{action:'pipeline.edit',resourceId:'p1'});
   copy.element.dispatchEvent(new MouseEvent('click',{bubbles:true}));
   await settle();
-  expect(writeText).toHaveBeenCalledTimes(2);
+  expect(writeText).toHaveBeenCalledTimes(3);
   expect(w.find('.secret-reveal').exists()).toBe(false);
  }finally{vi.unstubAllGlobals()}
 });

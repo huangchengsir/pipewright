@@ -224,7 +224,11 @@ function openTerminal(serverId: string, c: ContainerInfo): void {
   const url = router.resolve({
     name: 'server-terminal',
     params: { id: serverId },
-    query: { container: c.names, cid: c.id.length > 12 ? c.id.slice(0, 12) : c.id },
+    query: {
+      container: c.names,
+      cid: c.id.length > 12 ? c.id.slice(0, 12) : c.id,
+      team: session.user?.multiTenant ? permissions.activeTeam : undefined,
+    },
   }).href
   window.open(url, '_blank', 'noopener')
 }

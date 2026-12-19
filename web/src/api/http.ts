@@ -31,6 +31,8 @@ export class HttpError extends Error {
 export interface HttpOptions extends RequestInit {
   /** Terminal lifetimes must finish on 401 instead of awaiting navigation forever. */
   throwOnUnauthorized?: boolean
+  /** Disposed requests can finish without resetting the active session or navigating. */
+  handleUnauthorized?: () => boolean
 }
 
 /** Read a cookie value by name. Returns empty string if not found. */
@@ -82,17 +84,18 @@ async function request<T>(
   const isAuthEndpoint = url.includes('/api/auth/')
 
   if (response.status === 401 && !isAuthEndpoint) {
-    resetOpsAuth()
-    // Not logged in — redirect to login exactly once even if multiple
-    // concurrent requests all return 401 simultaneously.
-    if (!redirectingToLogin) {
-      redirectingToLogin = true
-      const currentPath =
-        location.pathname +
-        (location.search ? location.search : '') +
-        (location.hash ? location.hash : '')
-      const redirectTo = encodeURIComponent(currentPath)
-      location.replace(`/login?redirect=${redirectTo}`)
+    if (options.handleUnauthorized?.() !== false) {
+      resetOpsAuth()
+      // Redirect to login only once across concurrent 401 responses.
+      if (!redirectingToLogin) {
+        redirectingToLogin = true
+        const currentPath =
+          location.pathname +
+          (location.search ? location.search : '') +
+          (location.hash ? location.hash : '')
+        const redirectTo = encodeURIComponent(currentPath)
+        location.replace(`/login?redirect=${redirectTo}`)
+      }
     }
     // Return a never-resolving promise so callers don't see undefined
     if (url.startsWith('/api/ai/ops/')) throw new HttpError(401, null, 'Unauthorized')

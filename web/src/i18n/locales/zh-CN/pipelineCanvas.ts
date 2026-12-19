@@ -4,6 +4,7 @@ export default {
   addStageAria: '添加新阶段',
   addStage: '+ 添加阶段',
   viewYaml: '查看 YAML 源码',
+  saveBeforeCopyYaml: '保存画板后可复制 YAML。',
   pickerTitleChange: '更换任务类型',
   pickerTitleAdd: '添加任务',
   stageBuild: '构建',

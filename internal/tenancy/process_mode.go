@@ -69,6 +69,20 @@ func (a *LegacyAuthenticator) Verify(token string) (*auth.Session, error) {
 	}
 	return s, nil
 }
+func (a *LegacyAuthenticator) Reauthenticate(token, password string) (time.Time, error) {
+	if _, err := a.Verify(token); err != nil {
+		return time.Time{}, err
+	}
+	until, err := a.legacy.Reauthenticate(token, password)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if err = a.mode.Check(context.Background()); err != nil {
+		return time.Time{}, auth.ErrSessionNotFound
+	}
+	return until, nil
+}
+
 func (a *LegacyAuthenticator) Logout(token string) error { return a.legacy.Logout(token) }
 func (a *LegacyAuthenticator) AdminUsername() (string, error) {
 	if e := a.mode.Check(context.Background()); e != nil {

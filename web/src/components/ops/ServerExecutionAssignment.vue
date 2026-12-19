@@ -2,32 +2,91 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getExecutionAssignment, setExecutionAssignment, type ExecutionAssignment } from '../../api/servers'
+import { HttpError, type HttpOptions } from '../../api/http'
 import { usePermission } from '../../composables/usePermission'
 import { useSessionStore } from '../../stores/session'
 import { usePermissionStore } from '../../stores/permissions'
 import PermissionGate from '../PermissionGate.vue'
 import AppButton from '../ui/AppButton.vue'
-const props=defineProps<{serverId:string}>()
-const {t}=useI18n();const session=useSessionStore();const permissions=usePermissionStore()
-const query=computed(()=>({action:'server.assign',resourceId:props.serverId}))
-const {allowed}=usePermission(query)
-const visible=computed(()=>session.user?.multiTenant===true && session.user?.instanceAdmin===true && !session.isNetworkError && allowed.value)
-const assignment=ref<ExecutionAssignment|null>(null),fingerprint=ref(''),busy=ref(false),loaded=ref(false),error=ref(false),saved=ref(false)
-let generation=0
-watch(()=>[props.serverId,visible.value,session.user?.userId,permissions.activeTeam],async (_new,_old,onCleanup)=>{
- const current=++generation;let active=true;onCleanup(()=>{active=false;generation++})
- assignment.value=null;fingerprint.value='';error.value=false;loaded.value=false;saved.value=false;busy.value=false
- if(!visible.value)return
- try {const result=await getExecutionAssignment(props.serverId);if(active&&current===generation&&visible.value){assignment.value=result;fingerprint.value=result?.hostKey??'';loaded.value=true}}
- catch {if(active&&current===generation){error.value=true}}
-},{immediate:true})
-async function save(revoke=false){
- if(!visible.value||!loaded.value||busy.value)return
- const current=generation,id=props.serverId
- busy.value=true;error.value=false;saved.value=false
- try {const result=await setExecutionAssignment(id,revoke?'':fingerprint.value.trim());if(current===generation&&visible.value){assignment.value=result;fingerprint.value=result?.hostKey??'';saved.value=true}}
- catch {if(current===generation){error.value=true}}
- finally {if(current===generation)busy.value=false}
+const props = defineProps<{ serverId: string }>()
+const { t } = useI18n()
+const session = useSessionStore()
+const permissions = usePermissionStore()
+const query = computed(() => ({ action: 'server.assign', resourceId: props.serverId }))
+const { allowed } = usePermission(query)
+const visible = computed(() => session.user?.multiTenant === true &&
+  session.user.instanceAdmin === true && !session.user.mustChangePassword &&
+  !session.isNetworkError && !!permissions.activeTeam && allowed.value)
+const assignment = ref<ExecutionAssignment | null>(null)
+const fingerprint = ref('')
+const busy = ref(false)
+const loaded = ref(false)
+const error = ref('')
+const saved = ref(false)
+let request: { id: string; options: HttpOptions } | undefined
+
+watch([() => props.serverId, visible, () => session.user, () => permissions.activeTeam],
+  async ([id, canAssign, , team], _, onCleanup) => {
+    assignment.value = null
+    fingerprint.value = ''
+    error.value = ''
+    loaded.value = false
+    saved.value = false
+    busy.value = false
+    if (!canAssign) return
+
+    const controller = new AbortController()
+    const scope = {
+      id,
+      options: {
+        headers: { 'X-Pipewright-Team': team },
+        signal: controller.signal,
+        throwOnUnauthorized: true,
+      },
+    }
+    request = scope
+    onCleanup(() => {
+      request = undefined
+      controller.abort()
+    })
+
+    try {
+      const result = await getExecutionAssignment(id, scope.options)
+      if (request !== scope) return
+      showAssignment(result)
+      loaded.value = true
+    } catch {
+      if (request === scope) error.value = 'access.executor.error'
+    }
+  },
+  { immediate: true, flush: 'sync' },
+)
+
+function showAssignment(result: ExecutionAssignment | null) {
+  assignment.value = result
+  fingerprint.value = result?.hostKey ?? ''
+}
+
+async function save(revoke = false) {
+  const scope = request
+  if (!scope || !visible.value || !loaded.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  saved.value = false
+  try {
+    const result = await setExecutionAssignment(scope.id, revoke ? '' : fingerprint.value.trim(), scope.options)
+    if (request !== scope) return
+    showAssignment(result)
+    saved.value = true
+  } catch (err) {
+    if (request === scope) {
+      error.value = err instanceof HttpError && err.apiError?.code === 'execution_node_assigned'
+        ? 'access.executor.assignedElsewhere'
+        : 'access.executor.error'
+    }
+  } finally {
+    if (request === scope) busy.value = false
+  }
 }
 </script>
 <template>
@@ -37,7 +96,7 @@ async function save(revoke=false){
   <label for="execution-host-key">{{t('access.executor.fingerprint')}}</label>
   <input id="execution-host-key" v-model="fingerprint" type="text" class="execution-key" placeholder="SHA256:…" autocomplete="off" spellcheck="false" :disabled="!loaded||busy" aria-describedby="execution-key-help" />
   <p id="execution-key-help">{{t('access.executor.fingerprintHint')}}</p>
-  <p v-if="error" role="alert">{{t('access.executor.error')}}</p><p v-if="saved" role="status">{{t('access.executor.saved')}}</p>
+  <p v-if="error" role="alert">{{t(error)}}</p><p v-if="saved" role="status">{{t('access.executor.saved')}}</p>
   <PermissionGate :query="query"><div class="execution-assignment-actions">
    <AppButton :disabled="busy||!loaded||!/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint.trim())" @click="save()">{{t('access.executor.approve')}}</AppButton>
    <AppButton v-if="assignment" variant="ghost" :disabled="busy" @click="save(true)">{{t('access.executor.revoke')}}</AppButton>

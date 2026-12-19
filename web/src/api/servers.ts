@@ -437,11 +437,13 @@ export function openContainerTerminal(
   containerId: string,
   handlers: TerminalHandlers,
   shell?: TerminalShell,
+  team?: string,
 ): TerminalConnection {
   const qs = terminalQuery(shell)
   return openTerminalWS(
     `/api/servers/${serverId}/containers/${encodeURIComponent(containerId)}/terminal${qs}`,
     handlers,
+    team,
   )
 }
 
@@ -468,18 +470,20 @@ export function openServerTerminal(
   serverId: string,
   handlers: TerminalHandlers,
   shell?: TerminalShell,
+  team?: string,
 ): TerminalConnection {
   const qs = terminalQuery(shell)
-  return openTerminalWS(`/api/servers/${serverId}/terminal${qs}`, handlers)
+  return openTerminalWS(`/api/servers/${serverId}/terminal${qs}`, handlers, team)
 }
 
 /** Shared WS wiring for both host-shell and container terminals (path is the only difference). */
-function openTerminalWS(path: string, handlers: TerminalHandlers): TerminalConnection {
+function openTerminalWS(path: string, handlers: TerminalHandlers, team?: string): TerminalConnection {
   const split = path.indexOf('?')
   const base = split < 0 ? path : path.slice(0, split)
   const query = split < 0 ? '' : path.slice(split)
   const shell = new URLSearchParams(query).get('shell') ?? undefined
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const headers = team ? { 'X-Pipewright-Team': team } : undefined
   let state: 'upgrade' | 'starting' | 'ws' | 'http' | 'closed' = 'upgrade'
   const isClosed = (): boolean => state === 'closed'
   let socket: WebSocket | undefined
@@ -491,16 +495,24 @@ function openTerminalWS(path: string, handlers: TerminalHandlers): TerminalConne
   let inputEnded = false
   const queue: Array<{ data?: Uint8Array; cols?: number; rows?: number }> = []
   const controller = new AbortController()
-  const request = async <T>(method: 'GET' | 'POST', url: string, body?: unknown): Promise<T> => {
+  const request = async <T>(
+    method: 'GET' | 'POST',
+    url: string,
+    body?: unknown,
+    closeSignal: AbortSignal | null = controller.signal,
+  ): Promise<T> => {
     const call = new AbortController()
     const abort = (): void => call.abort()
-    controller.signal.addEventListener('abort', abort, { once: true })
-    if (controller.signal.aborted) call.abort()
+    closeSignal?.addEventListener('abort', abort, { once: true })
+    if (closeSignal?.aborted) call.abort()
     const deadline = setTimeout(abort, 20000)
     try {
-      const options = { signal: call.signal, throwOnUnauthorized: true }
+      const options = { headers, signal: call.signal, throwOnUnauthorized: true, handleUnauthorized: () => !isClosed() }
       return await (method === 'GET' ? http.get<T>(url, options) : http.post<T>(url, body, options))
-    } finally { clearTimeout(deadline); controller.signal.removeEventListener('abort', abort) }
+    } finally {
+      clearTimeout(deadline)
+      closeSignal?.removeEventListener('abort', abort)
+    }
   }
   const encoder = new TextEncoder()
   const bytesToBase64 = (data: Uint8Array): string => {
@@ -512,7 +524,9 @@ function openTerminalWS(path: string, handlers: TerminalHandlers): TerminalConne
     if (!sessionID) return
     const id = sessionID
     sessionID = undefined
-    void http.delete(`${base}/sessions/${id}`, { throwOnUnauthorized: true, keepalive: true }).catch(() => {})
+    void http.delete(`${base}/sessions/${id}`, {
+      headers, throwOnUnauthorized: true, handleUnauthorized: () => false, keepalive: true,
+    }).catch(() => {})
   }
   const stop = (reason?: string): void => {
     if (state === 'closed') return
@@ -613,7 +627,9 @@ function openTerminalWS(path: string, handlers: TerminalHandlers): TerminalConne
     try { socket?.close() } catch { /* connecting */ }
     try {
       const requestId = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, '0')).join('')
-      const created = await request<{ id: string }>('POST', `${base}/sessions`, { requestId, shell })
+      // The server may already have started the terminal. Keep this bounded
+      // response alive after close so the returned ID can be deleted.
+      const created = await request<{ id: string }>('POST', `${base}/sessions`, { requestId, shell }, null)
       if (typeof created?.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(created.id)) {
         throw new Error(t('serverTerminal.transportUpdateRequired'))
       }
@@ -624,7 +640,10 @@ function openTerminalWS(path: string, handlers: TerminalHandlers): TerminalConne
       void poll()
     } catch (err) { if (!isClosed()) stop(explain(err, true)) }
   }
-  try {
+  // WebSocket upgrades cannot send a custom team header. Reuse the HTTP
+  // transport for scoped sessions, with the same team on every request.
+  if (team) void fallback()
+  else try {
     socket = new WebSocket(`${proto}//${location.host}${base}/ws-v2${query}`)
     socket.binaryType = 'arraybuffer'
     timer = setTimeout(() => { void fallback() }, 3000)
@@ -673,11 +692,19 @@ function openTerminalWS(path: string, handlers: TerminalHandlers): TerminalConne
 }
 
 export interface ExecutionAssignment { teamId: string; hostKey: string; assignedAt: number }
-export async function getExecutionAssignment(id:string):Promise<ExecutionAssignment|null> {
- const result=await http.get<{assignment:ExecutionAssignment|null}>(`/api/servers/${encodeURIComponent(id)}/execution-assignment`,{throwOnUnauthorized:true})
- return result.assignment
+export async function getExecutionAssignment(id: string, options: HttpOptions): Promise<ExecutionAssignment | null> {
+  const result = await http.get<{ assignment: ExecutionAssignment | null }>(
+    `/api/servers/${encodeURIComponent(id)}/execution-assignment`,
+    options,
+  )
+  return result.assignment
 }
-export async function setExecutionAssignment(id:string,hostKey:string):Promise<ExecutionAssignment|null> {
- const result=await http.put<{assignment:ExecutionAssignment|null}>(`/api/servers/${encodeURIComponent(id)}/execution-assignment`,{hostKey},{throwOnUnauthorized:true})
- return result.assignment
+
+export async function setExecutionAssignment(id: string, hostKey: string, options: HttpOptions): Promise<ExecutionAssignment | null> {
+  const result = await http.put<{ assignment: ExecutionAssignment | null }>(
+    `/api/servers/${encodeURIComponent(id)}/execution-assignment`,
+    { hostKey },
+    options,
+  )
+  return result.assignment
 }

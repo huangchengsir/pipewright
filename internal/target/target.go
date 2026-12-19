@@ -716,6 +716,8 @@ func looksLikePEM(secret string) bool {
 // humanError 把领域错误映射为人读文案(绝不含凭据明文/内部栈)。
 func humanError(err error) string {
 	switch {
+	case errors.Is(err, ErrHostIdentity):
+		return "SSH 主机指纹与已批准的指纹不一致，请通过可信渠道核对"
 	case errors.Is(err, ErrAuth):
 		return "SSH 认证失败:密钥或口令无效,或无登录权限"
 	case errors.Is(err, ErrUnreachable):

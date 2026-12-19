@@ -229,13 +229,10 @@ func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine f
 		return err
 	}
 	code, err := driver.RunToolchain(ctx, step.Image, remoteWS, workdir, env, cmd, step.Resource, opts, onLine)
-	if err != nil && code < 0 {
+	if err != nil || code != 0 {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return run.ErrCanceled
 		}
-		return ErrBuildFailed
-	}
-	if code != 0 {
 		return ErrBuildFailed
 	}
 	return nil

@@ -1,5 +1,5 @@
 export default {
-  executor: {"title": "團隊執行節點", "hint": "請先儲存連線。分配將已儲存的主機、登入使用者與憑證限定到本團隊；連線變更後須重新批准。", "fingerprint": "SSH 主機指紋", "fingerprintHint": "透過可信管道核對 SHA256 指紋，勿接受未經核實的主機金鑰。", "assigned": "已分配", "unassigned": "未分配", "approve": "批准此節點", "revoke": "撤銷分配", "error": "無法讀取或儲存節點分配。", "saved": "節點分配已儲存"},
+  executor: {"title": "團隊執行節點", "hint": "請先儲存連線。分配將已儲存的主機、登入使用者與憑證限定到本團隊；連線變更後須重新批准。", "fingerprint": "SSH 主機指紋", "fingerprintHint": "透過可信管道核對 SHA256 指紋，勿接受未經核實的主機金鑰。", "assignedElsewhere": "此 SSH 主機或指紋已保留給其他團隊，請使用獨立的執行節點", "assigned": "已分配", "unassigned": "未分配", "approve": "批准此節點", "revoke": "撤銷分配", "error": "無法讀取或儲存節點分配。", "saved": "節點分配已儲存"},
   previewTitle: "權限效果預覽",
   previewHint: "選擇成員、動作與可見資源。草稿結果不變更目前權限。",
   previewCheck: "檢查權限",

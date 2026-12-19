@@ -6,6 +6,7 @@ import type { Credential } from '../../api/credentials'
 import type { Server } from '../../api/servers'
 import type { NotificationChannelOption } from '../../api/notifications'
 import type { Project } from '../../api/projects'
+import { copyText } from '../../utils/clipboard'
 import StageColumn from './StageColumn.vue'
 import JobDrawer from './JobDrawer.vue'
 import StageDrawer from './StageDrawer.vue'
@@ -21,6 +22,7 @@ import { guideJobs, type GuideContext } from '../../composables/pipelineGuideSta
 
 const props = defineProps<{
   stages: PipelineStage[]
+  stagesDirty?: boolean
   readOnly?: boolean
   yaml: string
   credentials?: Credential[]
@@ -375,6 +377,16 @@ watch(() => props.stages, () => nextTick(measureEdges), { deep: true })
 // ─── YAML preview toggle ──────────────────────────────────────────────────────
 
 const yamlOpen = ref(false)
+const yamlCopyStatus = ref('')
+watch([yamlOpen, () => props.yaml, () => props.stagesDirty], () => { yamlCopyStatus.value = '' })
+onBeforeUnmount(() => { yamlOpen.value = false })
+
+async function copyYaml(): Promise<void> {
+  const yaml = props.yaml
+  const current = () => yamlOpen.value && !props.stagesDirty && props.yaml === yaml
+  const copied = await copyText(yaml, current)
+  if (current()) yamlCopyStatus.value = t(copied ? 'access.copied' : 'access.copyFailed')
+}
 
 function handleDrawerUpdate(patch: Partial<PipelineJob>): void {
   if (props.readOnly) return
@@ -450,6 +462,10 @@ function handleDrawerUpdate(patch: Partial<PipelineJob>): void {
           {{ t('pipelineCanvas.viewYaml') }}
         </button>
         <div v-if="yamlOpen" id="yaml-block" class="yaml-block">
+          <div class="yaml-actions">
+            <span role="status">{{ stagesDirty ? t('pipelineCanvas.saveBeforeCopyYaml') : yamlCopyStatus }}</span>
+            <button type="button" class="yaml-copy" :disabled="stagesDirty" @click="copyYaml">{{ t('access.copy') }} YAML</button>
+          </div>
           <pre class="yaml-code">{{ yaml }}</pre>
         </div>
       </template>

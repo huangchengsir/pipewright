@@ -169,7 +169,11 @@ func retrySpec(jobs ...pipeline.Job) pipeline.Spec {
 }
 func newRetryHarness(t *testing.T, spec pipeline.Spec, modify ...func(*runretry.Snapshot)) *retryHarness {
 	t.Helper()
-	st := storetest.OpenForDialect(t, store.SQLite)
+	return newRetryHarnessWithStore(t, storetest.OpenForDialect(t, store.SQLite), spec, modify...)
+}
+
+func newRetryHarnessWithStore(t *testing.T, st *store.Store, spec pipeline.Spec, modify ...func(*runretry.Snapshot)) *retryHarness {
+	t.Helper()
 	db := st.DB
 	for _, q := range []string{`INSERT INTO credentials(id,name,type,scope,ciphertext,masked_value,created_at,updated_at) VALUES('cred','fixture','git_token','',X'00','','old','old')`, `INSERT INTO projects(id,name,repo_url,default_branch,credential_id,created_at,updated_at) VALUES('p1','fixture','https://example.invalid/r','main','cred','old','old')`, `INSERT INTO pipeline_runs(id,project_id,status,created_at) VALUES('root','p1','running','old')`} {
 		if _, e := db.Exec(q); e != nil {

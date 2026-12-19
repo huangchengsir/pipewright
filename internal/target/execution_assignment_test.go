@@ -56,7 +56,7 @@ func TestExecutionNodeTeamOwnershipSurvivesServerDeletion(t *testing.T) {
 	if _, e = assign.AssignExecution(admin, a.ID, key); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = assign.AssignExecution(adminB, b.ID, key); !errors.Is(e, tenancy.ErrForbidden) {
+	if _, e = assign.AssignExecution(adminB, b.ID, key); !errors.Is(e, ErrExecutionNodeAssigned) || !errors.Is(e, tenancy.ErrForbidden) {
 		t.Fatal("same SSH identity assigned to other team", e)
 	}
 	// A different key cannot evade the canonical host ownership either.

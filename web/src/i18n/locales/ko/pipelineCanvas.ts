@@ -4,6 +4,7 @@ export default {
   addStageAria: '새 스테이지 추가',
   addStage: '+ 스테이지 추가',
   viewYaml: 'YAML 소스 보기',
+  saveBeforeCopyYaml: '캔버스를 저장하면 YAML을 복사할 수 있습니다.',
   pickerTitleChange: '작업 유형 변경',
   pickerTitleAdd: '작업 추가',
   stageBuild: '빌드',

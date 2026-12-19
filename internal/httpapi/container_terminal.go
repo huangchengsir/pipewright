@@ -394,6 +394,8 @@ func terminalLocale(r *http.Request) string {
 func humanTerminalError(lang string, err error) string {
 	var msg string
 	switch {
+	case errors.Is(err, target.ErrHostIdentity):
+		msg = "SSH 主机指纹与已批准的指纹不一致，请通过可信渠道核对"
 	case errors.Is(err, target.ErrAuth):
 		msg = "SSH 认证失败:密钥或口令无效,或无登录权限"
 	case errors.Is(err, target.ErrUnreachable):

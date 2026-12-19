@@ -4,6 +4,7 @@ export default {
   addStageAria: 'Añadir nueva etapa',
   addStage: '+ Añadir etapa',
   viewYaml: 'Ver código YAML',
+  saveBeforeCopyYaml: 'Guarda el lienzo para copiar su YAML.',
   pickerTitleChange: 'Cambiar tipo de tarea',
   pickerTitleAdd: 'Añadir tarea',
   stageBuild: 'Compilación',

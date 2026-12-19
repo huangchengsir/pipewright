@@ -4,6 +4,7 @@ export default {
   addStageAria: 'Ajouter une nouvelle étape',
   addStage: '+ Ajouter une étape',
   viewYaml: 'Voir le code YAML',
+  saveBeforeCopyYaml: 'Enregistrez le canevas pour copier son YAML.',
   pickerTitleChange: 'Changer le type de tâche',
   pickerTitleAdd: 'Ajouter une tâche',
   stageBuild: 'Build',

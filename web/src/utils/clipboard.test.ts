@@ -4,6 +4,8 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import ServerTerminal from '../views/ServerTerminal.vue'
 import CopyTextDialog from '../components/ops/CopyTextDialog.vue'
 import { openServerTerminal } from '../api/servers'
+import { createPinia } from 'pinia'
+import { useSessionStore } from '../stores/session'
 
 const terminalMocks = vi.hoisted(() => ({
   send: vi.fn(),
@@ -78,9 +80,11 @@ describe('ServerTerminal copy entry (mocked terminal, no SSH)', () => {
     terminalMocks.selection = 'terminal selected output'
     terminalMocks.send.mockClear()
     vi.mocked(openServerTerminal).mockClear()
+    const pinia = createPinia()
+    useSessionStore(pinia).setUser({ username: 'admin', multiTenant: false })
     terminal = mount(ServerTerminal, {
       attachTo: document.body,
-      global: { stubs: { AiOpsPanel: true } },
+      global: { plugins: [pinia], stubs: { AiOpsPanel: true } },
     })
     await flushPromises()
     await vi.waitFor(() => expect(openServerTerminal).toHaveBeenCalled())

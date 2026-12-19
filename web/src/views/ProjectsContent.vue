@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted, watch, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { createWorkspaceApplication, listWorkspaceApplications, type WorkspaceApplication, type WorkspaceCardScope } from '../api/workspace'
 import { useI18n } from 'vue-i18n'
 import {
   listProjects,
@@ -32,6 +33,17 @@ import { selectCreatedOnboardingProject } from '../composables/useOnboarding'
 // ─── i18n ─────────────────────────────────────────────────────────────────────
 
 const { t } = useI18n()
+const props = defineProps<{
+  workspace?: WorkspaceCardScope
+  workspaceCanCreate?: boolean
+  workspaceAssignmentPermissions?: (application: WorkspaceApplication) => PermissionQuery[]
+}>()
+const emit = defineEmits<{
+  (event: 'open-application', application: WorkspaceApplication): void
+  (event: 'open-product', id: string): void
+  (event: 'assign-application', application: WorkspaceApplication): void
+  (event: 'workspace-changed'): void
+}>()
 
 // Map the Chinese-keyed project RunStatus to the shared `runStatus.*` i18n keys.
 const RUN_STATUS_KEY: Record<RunStatus, string> = {
@@ -64,6 +76,16 @@ function goToPipeline(projectId: string): void {
   void router.push({ name: 'project-pipeline', params: { id: projectId } })
 }
 
+// A service-local checkout URL would open the viewer's own machine.
+function isLoopbackRepoLink(repoUrl: string): boolean {
+  try {
+    const host = new URL(repoUrl).hostname
+    return host === 'localhost' || host === '[::1]' || host.startsWith('127.')
+  } catch {
+    return false
+  }
+}
+
 // Story 7-4: read-only code browsing (FR-4)
 function goToCode(projectId: string): void {
   if (!can("project.read",projectId)) return
@@ -77,6 +99,14 @@ type LoadState = 'idle' | 'loading' | 'error'
 const loadState = ref<LoadState>('idle')
 const loadError = ref('')
 const projects = ref<Project[]>([])
+const workspaceItems = ref<Record<string, WorkspaceApplication>>({})
+const page = ref(1)
+const total = ref(0)
+const pageSize = 24
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+const searchBox = ref<HTMLInputElement>()
+let requestGeneration = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 // ─── search + filter ─────────────────────────────────────────────────────────
 
@@ -95,6 +125,7 @@ const STATUS_OPTIONS = computed<Array<{ value: RunStatus | 'all'; label: string 
 
 const filteredProjects = computed(() => {
   let list = projects.value
+  if (props.workspace) return list
   const q = searchQuery.value.trim().toLowerCase()
   if (q) {
     list = list.filter(
@@ -133,14 +164,29 @@ async function loadCredentials(): Promise<void> {
 // ─── data loading ──────────────────────────────────────────────────────────────
 
 async function loadProjects(): Promise<void> {
+  const generation = ++requestGeneration
   loadState.value = 'loading'
   loadError.value = ''
   try {
-    projects.value = await scope.run(()=>listProjects(scope.requestOptions))
+    if (props.workspace) {
+      const selection = props.workspace
+      const result = await scope.run(() => listWorkspaceApplications(selection, page.value, pageSize, searchQuery.value.trim(), statusFilter.value, scope.requestOptions))
+      if (generation !== requestGeneration || !scope.active()) return
+      total.value = result.total
+      if (page.value > pageCount.value) {
+        page.value = pageCount.value
+        await loadProjects()
+        return
+      }
+      workspaceItems.value = Object.fromEntries(result.items.map(item => [item.id, item]))
+      projects.value = result.items
+    } else {
+      projects.value = await scope.run(()=>listProjects(scope.requestOptions))
+    }
     loadState.value = 'idle'
     consumeOnboardingQuery()
   } catch (err) {
-    if(!scope.active())return
+    if(!scope.active() || generation !== requestGeneration)return
     if (err instanceof HttpError) {
       if (err.status === 0) {
         loadError.value = t('projects.errLoadNetwork')
@@ -152,6 +198,39 @@ async function loadProjects(): Promise<void> {
     }
     loadState.value = 'error'
   }
+}
+
+watch([searchQuery, statusFilter], () => {
+  if (!props.workspace) return
+  page.value = 1
+  ++requestGeneration
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => void loadProjects(), 150)
+})
+onBeforeUnmount(() => clearTimeout(searchTimer))
+function changeWorkspacePage(next: number): void {
+  if (next < 1 || next > pageCount.value) return
+  page.value = next
+  clearTimeout(searchTimer)
+  void loadProjects()
+}
+function clearWorkspaceSearch(): void {
+  searchQuery.value = ''
+  searchBox.value?.focus()
+}
+function ownerName(id: string): string {
+  const item = workspaceItems.value[id]
+  return item?.productId && item.businessProjectId && can('product.read', item.productId) && can('business_project.read', item.businessProjectId)
+    ? props.workspace?.productNames[item.productId] ?? ''
+    : ''
+}
+function visibleStatus(project: Project): RunStatus | null {
+  const runId = workspaceItems.value[project.id]?.latestRun?.runId
+  return !props.workspace || (runId && can('run.read', runId)) ? project.lastRunStatus : null
+}
+function visibleDeployment(id: string): WorkspaceApplication['productionDeployment'] {
+  const deployment = workspaceItems.value[id]?.productionDeployment
+  return deployment && can('run.read', deployment.runId) ? deployment : undefined
 }
 
 onMounted(async () => {
@@ -356,6 +435,8 @@ async function handleTestClone(): Promise<void> {
         testError.value = t('projects.testErrCredential')
       } else if (code === 'unsupported_repo_protocol') {
         testError.value = t('projects.errRepoProtocol')
+      } else if (code === 'repo_policy_blocked') {
+        testError.value = t('projects.errRepoPolicy')
       } else if (code === 'repo_unreachable') {
         testError.value = t('projects.testErrUnreachable')
       } else if (code === 'vault_unconfigured') {
@@ -387,9 +468,18 @@ async function handleCreateSubmit(): Promise<void> {
   }
 
   try {
-    const created = await scope.run(()=>createProject(input,scope.requestOptions))
+    const productId = props.workspace?.kind === 'product' ? props.workspace.id : undefined
+    if (props.workspace && !props.workspaceCanCreate) return
+    const created = await scope.run(() => productId
+      ? createWorkspaceApplication(productId, input, scope.requestOptions)
+      : createProject(input, scope.requestOptions))
     if(!can("project.create","",true)||!can("credential.use",input.credentialId))return
-    projects.value = [created, ...projects.value]
+    if (props.workspace) {
+      await loadProjects()
+      emit('workspace-changed')
+    } else {
+      projects.value = [created, ...projects.value]
+    }
     selectCreatedOnboardingProject(created.id)
     createModalOpen.value = false
   } catch (err) {
@@ -399,6 +489,9 @@ async function handleCreateSubmit(): Promise<void> {
       if (code === 'credential_error') {
         createErrors.value.credentialId = t('projects.createErrCredField')
         createBanner.value = t('projects.createErrCredBanner')
+      } else if (code === 'repo_policy_blocked') {
+        createErrors.value.repoUrl = t('projects.errRepoPolicy')
+        createBanner.value = t('projects.errRepoPolicy')
       } else if (code === 'repo_unreachable') {
         createErrors.value.repoUrl = t('projects.createErrRepoField')
         createBanner.value = t('projects.createErrRepoBanner')
@@ -476,7 +569,8 @@ async function handleRenameSubmit(): Promise<void> {
     const id=renamingProject.value.id
     const updated=await scope.run(()=>updateProject(id,input,revision,scope.requestOptions))
     if(!can("project.edit",id)||renamingProject.value?.id!==id)return
-    projects.value = projects.value.map((p) => (p.id === updated.id ? updated : p))
+    if (props.workspace) await loadProjects()
+    else projects.value = projects.value.map((p) => (p.id === updated.id ? updated : p))
     renameModalOpen.value = false
     renamingProject.value = null
   } catch (err) {
@@ -484,6 +578,8 @@ async function handleRenameSubmit(): Promise<void> {
     if (err instanceof HttpError) {
       if (err.status === 0) {
         renameBanner.value = t('projects.errNetworkRetry')
+      } else if (err.apiError?.code === 'repo_policy_blocked') {
+        renameBanner.value = t('projects.errRepoPolicy')
       } else {
         renameBanner.value = err.apiError?.message ?? t('projects.renameErrStatus', { status: err.status })
       }
@@ -526,7 +622,12 @@ async function confirmDelete(): Promise<void> {
     const revision = configRevisionOf(deletingProject.value)
     await scope.run(()=>deleteProject(id,revision,scope.requestOptions))
     if(!can("project.delete",id)||deletingProject.value?.id!==id)return
-    projects.value = projects.value.filter((p) => p.id !== id)
+    if (props.workspace) {
+      await loadProjects()
+      emit('workspace-changed')
+    } else {
+      projects.value = projects.value.filter((p) => p.id !== id)
+    }
     deleteModalOpen.value = false
     deletingProject.value = null
   } catch (err) {
@@ -562,7 +663,7 @@ function openTriggerModal(p: Project, loadReferences = true): void {
   if (!can("run.start",p.id,true)) return
   triggerLoadReferences = loadReferences
   referenceLoadSeq++
-  commitLoadSeq++
+  cancelCommitOptions()
   branchOptions.value = []
   commitOptions.value = []
   triggerProject.value     = p
@@ -604,21 +705,46 @@ async function loadBranchOptions(projectId: string): Promise<void> {
   if (scope.active() && can("run.start",projectId,true) && seq === referenceLoadSeq && triggerLoadReferences) void loadCommitOptions(projectId, triggerForm.value.branch)
 }
 
-// 据当前分支拉最近 commit 供 commit 下拉(分支变化时刷新);失败静默。
+// Load commit suggestions after branch typing settles. Superseded reads can
+// otherwise keep downloading private Gitea history after navigation.
 let commitLoadSeq = 0
+let commitLoadTimer: ReturnType<typeof setTimeout> | undefined
+let commitLoadRequest: AbortController | undefined
+
+function cancelCommitOptions(): void {
+  commitLoadSeq++
+  clearTimeout(commitLoadTimer)
+  commitLoadRequest?.abort()
+  commitLoadRequest = undefined
+}
+
 async function loadCommitOptions(projectId: string, ref: string): Promise<void> {
-  const seq = ++commitLoadSeq
+  cancelCommitOptions()
+  const seq = commitLoadSeq
+  const controller = new AbortController()
+  commitLoadRequest = controller
   try {
-    const commits = await scope.run(()=>listCommits(projectId,ref,30,scope.requestOptions))
+    const commits = await scope.run(() => listCommits(projectId, ref, 30, { ...scope.requestOptions, signal: controller.signal }))
     if (scope.active() && can("run.start",projectId,true) && seq === commitLoadSeq) commitOptions.value = commits
   } catch {
     if (scope.active() && can("run.start",projectId,true) && seq === commitLoadSeq) commitOptions.value = []
+  } finally {
+    if (commitLoadRequest === controller) commitLoadRequest = undefined
   }
 }
 
 function onTriggerBranchInput(): void {
   triggerBranchError.value = ''
-  if (triggerLoadReferences && triggerProject.value) void loadCommitOptions(triggerProject.value.id, triggerForm.value.branch)
+  cancelCommitOptions()
+  commitOptions.value = []
+  const projectId = triggerProject.value?.id
+  if (triggerLoadReferences && projectId) {
+    commitLoadTimer = setTimeout(() => {
+      if (scope.active() && can("run.start",projectId,true) && triggerProject.value?.id === projectId) {
+        void loadCommitOptions(projectId, triggerForm.value.branch)
+      }
+    }, 250)
+  }
 }
 
 function closeTriggerModal(): void {
@@ -626,7 +752,7 @@ function closeTriggerModal(): void {
   triggerModalOpen.value = false
   triggerProject.value   = null
   referenceLoadSeq++
-  commitLoadSeq++
+  cancelCommitOptions()
 }
 
 function consumeOnboardingQuery(): void {
@@ -685,6 +811,8 @@ async function handleTriggerSubmit(): Promise<void> {
     if(!can("run.start",id,true)||triggerProject.value?.id!==id)return
     triggerModalOpen.value = false
     triggerProject.value   = null
+    referenceLoadSeq++
+    cancelCommitOptions()
     void router.push(`/runs/${run.id}`)
   } catch (err) {
     if(!scope.active())return
@@ -730,7 +858,7 @@ const STATUS_CONFIG: Record<RunStatus, StatusConfig> = {
   '排队中': { dot: 'var(--color-faint)',  bg: 'var(--color-card-2)',      border: 'var(--color-border-strong)', text: 'var(--color-dim)', pulse: false },
 }
 const scope=useIdentityRequestScope(()=>{
- projects.value=[];credentials.value=[];referenceLoadSeq++;commitLoadSeq++
+ projects.value=[];credentials.value=[];referenceLoadSeq++;cancelCommitOptions()
  createModalOpen.value=false;renameModalOpen.value=false;deleteModalOpen.value=false;triggerModalOpen.value=false
  renamingProject.value=null;deletingProject.value=null;triggerProject.value=null
  inlineCredentialForm.value.secret='';createForm.value={name:'',repoUrl:'',credentialId:'',defaultBranch:''}
@@ -744,16 +872,28 @@ watch(()=>[createPermission.allowed.value,credentialCreatePermission.allowed.val
  if(!credentialCreatePermission.allowed.value){inlineCredentialOpen.value=false;inlineCredentialForm.value.secret=''}
  if(renamingProject.value&&!can('project.edit',renamingProject.value.id)){renameModalOpen.value=false;renamingProject.value=null}
  if(deletingProject.value&&!can('project.delete',deletingProject.value.id)){deleteModalOpen.value=false;deletingProject.value=null}
- if(triggerProject.value&&!can('run.start',triggerProject.value.id,true)){triggerModalOpen.value=false;triggerProject.value=null;referenceLoadSeq++;commitLoadSeq++;triggerDefs.value=[];triggerParams.value={}}
+ if(triggerProject.value&&!can('run.start',triggerProject.value.id,true)){triggerModalOpen.value=false;triggerProject.value=null;referenceLoadSeq++;cancelCommitOptions();triggerDefs.value=[];triggerParams.value={}}
 })
 const visibleCount=computed(()=>projects.value.filter(p=>can('project.read',p.id)).length)
 const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('project.read',p.id)).length)
+watchEffect(onCleanup => {
+  if (!props.workspace) return
+  const retained: Array<() => void> = []
+  for (const item of Object.values(workspaceItems.value)) {
+    if (item.latestRun) retained.push(permissions.retain(team, query('run.read', item.latestRun.runId)))
+    if (item.productionDeployment) retained.push(permissions.retain(team, query('run.read', item.productionDeployment.runId)))
+    if (item.productId) retained.push(permissions.retain(team, query('product.read', item.productId)))
+    if (item.businessProjectId) retained.push(permissions.retain(team, query('business_project.read', item.businessProjectId)))
+  }
+  onCleanup(() => retained.forEach(release => release()))
+})
+defineExpose({ openCreateModal, openTriggerModal, loadProjects })
 </script>
 
 <template>
   <div class="projects-root">
     <!-- ─── Page header ─────────────────────────────────────────────────── -->
-    <header class="page-header">
+    <header v-if="!workspace" class="page-header">
       <div class="page-header-text">
         <h1 class="page-title">{{ t('projects.title') }}</h1>
         <p class="page-sub">{{ t('projects.subtitle') }}</p>
@@ -785,7 +925,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 
     <!-- ─── Search + Filter toolbar ─────────────────────────────────────── -->
     <div
-      v-if="loadState === 'idle' && projects.length > 0"
+      v-if="workspace || (loadState === 'idle' && projects.length > 0)"
       class="toolbar"
       role="search"
       :aria-label="t('projects.searchFilterAria')"
@@ -796,12 +936,15 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
           <circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/>
         </svg>
         <input
+          ref="searchBox"
           v-model="searchQuery"
           type="search"
           class="search-input"
           :placeholder="t('projects.searchPlaceholder')"
           :aria-label="t('projects.searchAria')"
+          :aria-describedby="workspace && (searchQuery || statusFilter !== 'all') ? 'workspace-search-scope' : undefined"
         />
+        <button v-if="workspace && searchQuery" type="button" class="workspace-clear-search" :aria-label="t('workspace.clearSearch')" @click="clearWorkspaceSearch">×</button>
       </div>
 
       <!-- Status filter -->
@@ -818,6 +961,10 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
         </button>
       </div>
     </div>
+
+    <p v-if="workspace && (searchQuery || statusFilter !== 'all')" id="workspace-search-scope" class="result-count">
+      {{ t('workspace.scope', { scope: workspace.label }) }}
+    </p>
 
     <!-- ─── Loading skeleton ─────────────────────────────────────────────── -->
     <template v-if="loadState === 'loading'">
@@ -837,7 +984,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
     </template>
 
     <!-- ─── Empty state ──────────────────────────────────────────────────── -->
-    <template v-else-if="loadState === 'idle' && projects.length === 0">
+    <template v-else-if="loadState === 'idle' && projects.length === 0 && (!workspace || (!searchQuery && statusFilter === 'all'))">
       <div class="empty-state" role="status">
         <div class="empty-icon" aria-hidden="true">
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -847,7 +994,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
         </div>
         <p class="empty-label">{{ t('projects.emptyTitle') }}</p>
         <p class="empty-hint">{{ t('projects.emptyHint') }}</p>
-        <PermissionGate :query="query('project.create','',true)"><button class="btn-primary" @click="openCreateModal">
+        <PermissionGate v-if="!workspace || workspaceCanCreate" :query="query('project.create','',true)"><button class="btn-primary" @click="openCreateModal">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
             <path d="M12 5v14M5 12h14"/>
           </svg>
@@ -876,8 +1023,8 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
     <!-- ─── Project grid ─────────────────────────────────────────────────── -->
     <template v-else-if="loadState === 'idle'">
       <p class="result-count" aria-live="polite">
-        {{ t('projects.resultCount', { n: filteredVisibleCount }) }}
-        <template v-if="searchQuery || statusFilter !== 'all'">
+        {{ t('projects.resultCount', { n: workspace ? total : filteredVisibleCount }) }}
+        <template v-if="!workspace && (searchQuery || statusFilter !== 'all')">
           {{ t('projects.resultCountTotal', { total: visibleCount }) }}
         </template>
       </p>
@@ -892,26 +1039,29 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
                 <path d="M10 14a5 5 0 1 1-7 4.6"/>
               </svg>
             </div>
-            <h2 class="project-name" :title="project.name">{{ project.name }}</h2>
+            <h2 v-if="workspace" class="project-name workspace-app-name">
+              <button class="workspace-card-link" type="button" :title="project.name" @click="emit('open-application', workspaceItems[project.id])">{{ project.name }}</button>
+            </h2>
+            <h2 v-else class="project-name" :title="project.name">{{ project.name }}</h2>
 
             <!-- Status badge: only if we have a run status -->
             <div
-              v-if="project.lastRunStatus"
+              v-if="visibleStatus(project)"
               class="status-pill"
               :style="{
-                background: STATUS_CONFIG[project.lastRunStatus].bg,
-                border: `1px solid ${STATUS_CONFIG[project.lastRunStatus].border}`,
-                color: STATUS_CONFIG[project.lastRunStatus].text,
+                background: STATUS_CONFIG[visibleStatus(project)!].bg,
+                border: `1px solid ${STATUS_CONFIG[visibleStatus(project)!].border}`,
+                color: STATUS_CONFIG[visibleStatus(project)!].text,
               }"
-              :aria-label="t('projects.runStatusAria', { status: runStatusLabel(project.lastRunStatus) })"
+              :aria-label="t('projects.runStatusAria', { status: runStatusLabel(visibleStatus(project)!) })"
             >
               <span
                 class="status-dot"
-                :class="{ 'status-dot--pulse': STATUS_CONFIG[project.lastRunStatus].pulse }"
-                :style="{ background: STATUS_CONFIG[project.lastRunStatus].dot }"
+                :class="{ 'status-dot--pulse': STATUS_CONFIG[visibleStatus(project)!].pulse }"
+                :style="{ background: STATUS_CONFIG[visibleStatus(project)!].dot }"
                 aria-hidden="true"
               />
-              {{ runStatusLabel(project.lastRunStatus) }}
+              {{ runStatusLabel(visibleStatus(project)!) }}
             </div>
           </div>
 
@@ -921,7 +1071,9 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/>
               </svg>
+              <span v-if="isLoopbackRepoLink(project.repoUrl)" class="repo-url mono" :title="project.repoUrl">{{ project.repoUrl }}</span>
               <a
+                v-else
                 class="repo-url mono"
                 :href="project.repoUrl"
                 target="_blank"
@@ -933,7 +1085,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>
               </svg>
-              <span class="branch-name mono">{{ project.defaultBranch || '—' }}</span>
+              <span class="branch-name mono" :title="project.defaultBranch">{{ project.defaultBranch || '—' }}</span>
             </div>
           </div>
 
@@ -944,14 +1096,14 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
           <div class="card-meta-row">
             <span class="meta-label">{{ t('projects.lastRun') }}</span>
             <span
-              v-if="!project.lastRunStatus"
+              v-if="!visibleStatus(project)"
               class="meta-empty"
             >{{ t('projects.noRun') }}</span>
             <span
               v-else
               class="meta-value"
-              :style="{ color: STATUS_CONFIG[project.lastRunStatus].text }"
-            >{{ runStatusLabel(project.lastRunStatus) }}</span>
+              :style="{ color: STATUS_CONFIG[visibleStatus(project)!].text }"
+            >{{ runStatusLabel(visibleStatus(project)!) }}</span>
           </div>
 
           <!-- Target servers: empty placeholder or list -->
@@ -974,6 +1126,21 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
             </span>
           </div>
 
+          <template v-if="workspace">
+            <div v-if="workspace.kind === 'all' || workspace.kind === 'business'" class="card-meta-row">
+              <span class="meta-label">{{ t('workspace.owner') }}</span>
+              <button v-if="ownerName(project.id)" type="button" class="workspace-card-link" :title="ownerName(project.id)" @click="emit('open-product', workspaceItems[project.id].productId!)">{{ ownerName(project.id) }}</button>
+              <span v-else class="meta-empty">{{ t('workspace.unassigned') }}</span>
+            </div>
+            <div class="card-meta-row">
+              <span class="meta-label">{{ t('workspace.deployment') }}</span>
+              <span v-if="visibleDeployment(project.id)" class="meta-value mono" :title="visibleDeployment(project.id)?.commit">
+                {{ visibleDeployment(project.id)?.commit.slice(0, 12) || visibleDeployment(project.id)?.environment }}
+              </span>
+              <span v-else class="meta-empty">{{ t('workspace.undeployed') }}</span>
+            </div>
+          </template>
+
           <!-- Card footer: updatedAt + actions -->
           <div class="card-footer">
             <span class="card-time" :title="project.updatedAt">
@@ -981,6 +1148,14 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
             </span>
 
             <div class="card-actions">
+              <PermissionGate
+                v-if="workspace && workspaceAssignmentPermissions && workspaceItems[project.id]"
+                :query="workspaceAssignmentPermissions(workspaceItems[project.id])"
+              >
+                <button type="button" class="action-btn" :title="t('workspace.assign')" :aria-label="t('workspace.assign')" @click="emit('assign-application', workspaceItems[project.id])">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h7l2 2h9v11H3z"/></svg>
+                </button>
+              </PermissionGate>
               <!-- Manual trigger / Run -->
               <PermissionGate :query="query('run.start',project.id,true)"><button
                 class="action-btn action-btn--run"
@@ -1050,6 +1225,11 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
         </li></PermissionGate>
       </ul>
     </template>
+    <nav v-if="workspace && pageCount > 1" class="workspace-pagination" :aria-label="t('workspace.page', { page })">
+      <button type="button" class="btn-secondary" :disabled="page <= 1 || loadState === 'loading'" @click="changeWorkspacePage(page - 1)">{{ t('workspace.previous') }}</button>
+      <span>{{ t('workspace.page', { page }) }}</span>
+      <button type="button" class="btn-secondary" :disabled="page >= pageCount || loadState === 'loading'" @click="changeWorkspacePage(page + 1)">{{ t('workspace.next') }}</button>
+    </nav>
   </div>
 
   <!-- ═══════════════════════════════════════════════════════════════════════
@@ -1228,7 +1408,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
             </svg>
           </div>
           <div>
-            <h3 class="modal-title">{{ t('projects.newProject') }}</h3>
+            <h3 class="modal-title">{{ t(workspace ? 'workspace.newApplication' : 'projects.newProject') }}</h3>
             <p class="modal-sub">{{ t('projects.createSub') }}</p>
           </div>
           <button
@@ -1691,6 +1871,27 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 </template>
 
 <style scoped>
+.workspace-app-name { min-width: 0; }
+.workspace-card-link {
+  color: var(--color-primary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: start;
+  cursor: pointer;
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-card-link:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+.workspace-clear-search { margin-inline-start: auto; border: 0; background: transparent; color: var(--color-dim); cursor: pointer; min-width: 34px; min-height: 34px; }
+.workspace-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
 /* ─── root layout ──────────────────────────────────────────────────────────── */
 .projects-root {
   display: flex;
@@ -1702,11 +1903,13 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 .page-header {
   display: flex;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: 16px;
 }
 
 .page-header-text {
-  flex: 1;
+  flex: 1 1 12rem;
+  min-inline-size: 0;
 }
 
 .page-title {
@@ -1735,7 +1938,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 .search-wrap {
   position: relative;
   flex: 1;
-  min-width: 200px;
+  min-width: min(100%, 200px);
   max-width: 380px;
 }
 
@@ -1778,6 +1981,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 
 .filter-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   background: var(--color-inset);
   border-radius: var(--rounded);
@@ -1825,7 +2029,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 /* ─── project grid ──────────────────────────────────────────────────────────── */
 .project-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: var(--card-gap);
   list-style: none;
 }
@@ -1970,6 +2174,11 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 }
 
 .branch-name {
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.72rem;
   color: var(--color-dim);
 }
@@ -2037,6 +2246,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
   margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--color-border);
@@ -2049,6 +2259,7 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
 
 .card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 5px;
 }
 

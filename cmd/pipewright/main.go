@@ -44,6 +44,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/deployattempt"
 	"github.com/huangchengsir/pipewright/internal/dnsprovider"
 	"github.com/huangchengsir/pipewright/internal/environments"
+	"github.com/huangchengsir/pipewright/internal/gitauth"
 	"github.com/huangchengsir/pipewright/internal/httpapi"
 	"github.com/huangchengsir/pipewright/internal/kubernetes"
 	"github.com/huangchengsir/pipewright/internal/kubernetesowner"
@@ -58,6 +59,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/pacloader"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/previewenv"
+	"github.com/huangchengsir/pipewright/internal/productrelease"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/promotion"
 	"github.com/huangchengsir/pipewright/internal/proxy"
@@ -75,6 +77,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/trigger"
 	"github.com/huangchengsir/pipewright/internal/vault"
 	"github.com/huangchengsir/pipewright/internal/version"
+	"github.com/huangchengsir/pipewright/internal/workspace"
 )
 
 func main() {
@@ -97,6 +100,9 @@ func runPlatform() (restart func()) {
 	requestedMode, modeErr := config.LoadMultiTenantMode()
 	if modeErr != nil {
 		log.Fatalf("config: %v", modeErr)
+	}
+	if err := gitauth.ConfigureLocalGitea(os.Getenv("PIPEWRIGHT_LOCAL_GITEA_ORIGIN"), os.Getenv("PIPEWRIGHT_LOCAL_GITEA_REPOS")); err != nil {
+		log.Fatalf("config: %v", err)
 	}
 	cfg := config.Load()
 	masterKey, masterKeyErr := config.LoadMasterKey()
@@ -230,7 +236,7 @@ func runPlatform() (restart func()) {
 
 	// 装配流水线配置服务(Story 2.2):经 store 触库,惰性默认 + spec 校验 + YAML 渲染。
 	kubernetesSvc := kubernetes.New(st.DB, credVault)
-	pipelineSvc := pipeline.New(st.DB, pipeline.WithReleaseConfigProtector(kubernetesSvc))
+	pipelineSvc := pipeline.New(st.DB, pipeline.WithReleaseConfigProtector(kubernetesSvc), pipeline.WithHistoryCipher(credVault))
 
 	// 装配构建/部署配置服务(Story 2.4):独立于 2-2 spec;经 vault 校验 secret 引用存在性 +
 	// 回算掩码。master key 未配置时,涉及 secret 引用的保存降级为明确错误(不 panic)。
@@ -414,7 +420,7 @@ func runPlatform() (restart func()) {
 	var opsChatSvc *opschat.Service
 	if limited, ok := targetSvc.(target.LimitedExecutor); ok {
 		chat, err := opschat.New(opschat.Options{DB: st.DB, Vault: credVault, Executor: limited,
-			Model: ai.NewOpsModel(aiSvc, opsMasker), Masker: opsMasker, LocalRecorder: audit.New(st.DB, opsMasker, nil)})
+			Model: ai.NewOpsModel(aiSvc, opsMasker, strings.Split(os.Getenv("PIPEWRIGHT_OPS_CHAT_MODELS"), ",")...), Masker: opsMasker, LocalRecorder: audit.New(st.DB, opsMasker, nil)})
 		if err == nil {
 			err = chat.Start(context.Background())
 		}
@@ -488,6 +494,8 @@ func runPlatform() (restart func()) {
 	if repoCache != nil {
 		clonerOpt = build.WithCloner(repoCache)
 		refsLister = repoCache
+	} else if gitauth.LocalGiteaEnabled() {
+		refsLister = repocache.NewLocalRefs()
 	}
 
 	// 构建依赖缓存(若启用)做成 Builder 选项;未启用 → 无操作(避免 typed-nil 接口陷阱)。
@@ -847,7 +855,9 @@ func runPlatform() (restart func()) {
 		configDraftKey = mac.Sum(nil)
 	}
 	configDrafts := configdraft.New(st.DB, &configdraft.Options{
-		Runtime: configRuntime, ApplyEnabled: configApplyEnabled, Kubernetes: kubernetesSvc, CursorKey: configDraftKey,
+		HistoryCipher: credVault,
+		HistoryActor:  httpapi.ConfigHistoryApprover(st.DB),
+		Runtime:       configRuntime, ApplyEnabled: configApplyEnabled, Kubernetes: kubernetesSvc, CursorKey: configDraftKey,
 		PrepareSecrets: func(ctx context.Context) (func(string) string, error) {
 			if err := registerConfigSecrets(ctx); err != nil {
 				return nil, err
@@ -861,8 +871,15 @@ func runPlatform() (restart func()) {
 		},
 	})
 	mcpTokens := assembleMCPTokens(st.DB)
+	workspaceSvc := workspace.New(st.DB, projectSvc).WithEnvironments(environmentsSvc)
+	productTargets, targetCaptureAvailable := targetSvc.(target.LimitedExecutor)
+	releaseController := &productReleaseController{
+		db: st.DB, workspace: workspaceSvc, compiler: executionAccess, runs: runSvc, targets: productTargets, attempts: attemptLedger,
+		ready: masterKey != nil && targetCaptureAvailable && pool != nil && retryBindings.real && !onboardingCapabilities.Legacy,
+	}
+	productReleases := productrelease.New(st.DB, releaseController, releaseController)
 	mcpHandler, err := httpapi.NewMCPHandler(mcpTokens, pmcp.Dependencies{
-		Projects: projectSvc, Pipelines: pipelineSvc, Runs: runSvc, Parameters: parameterSvc, Audit: auditRec, Masker: auditMasker, Configs: configDrafts, RegisterSecrets: registerConfigSecrets,
+		Projects: projectSvc, Workspace: workspaceSvc, Pipelines: pipelineSvc, Runs: runSvc, Parameters: parameterSvc, Audit: auditRec, Masker: auditMasker, Configs: configDrafts, RegisterSecrets: registerConfigSecrets,
 	}, httpapi.MCPHTTPOptions{AllowedHosts: strings.Split(os.Getenv("PIPEWRIGHT_MCP_ALLOWED_HOSTS"), ",")})
 	if err != nil {
 		log.Fatalf("configure MCP: %v", err)
@@ -874,7 +891,7 @@ func runPlatform() (restart func()) {
 	go terminalManager.Run(terminalCtx)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           access.Guard(httpapi.New(webFS, access.authenticator, httpapi.WithTenancyAccounts(access.accounts), httpapi.WithTenancyRepository(access.repository), httpapi.WithDatabaseMigration(migrationRuntime), httpapi.WithSelfUpdate(selfUpdater), httpapi.WithReleaseSources(releaseSources, releaseSourceSettings), httpapi.WithKubernetes(kubernetesSvc, kubernetesController), httpapi.WithKubernetesReleases(kubernetesReleases, kubernetesProcessOwner), httpapi.WithKubernetesRollback((kubernetesRollbackCoordinator{db: st.DB, releases: kubernetesSvc, controller: kubernetesReleases, retries: retrySvc, runs: runSvc, targets: targetSvc, owner: kubernetesProcessOwner}).Start), httpapi.WithOnboarding(onboarding.New(st.DB, onboardingCapabilities)), httpapi.WithVault(credVault), httpapi.WithProjects(projectSvc), httpapi.WithTriggers(triggerSvc), httpapi.WithPipelines(pipelineSvc), httpapi.WithPipelineSettings(pipelineSettingsSvc), httpapi.WithRuns(runSvc, pool), httpapi.WithRunRetry(retrySvc), httpapi.WithWebhooks(webhookReceiver), httpapi.WithAudit(auditRec), legacyAccountOption, httpapi.WithPlatformLogin(platformLogin), httpapi.WithAISettings(aiSvc), httpapi.WithAIGenerate(repoAnalyzer), httpapi.WithRunDiff(runDiffer), httpapi.WithSource(sourceReader), httpapi.WithRefs(refsLister), httpapi.WithArtifactStore(artStore), httpapi.WithServers(targetSvc), httpapi.WithTerminalHTTP(terminalManager), httpapi.WithRunnerConfig(runnerSvc), httpapi.WithDeploy(deploySvc), httpapi.WithReleaseGuard(guardSvc), httpapi.WithNotifications(notifySvc), httpapi.WithRetention(retentionSvc), httpapi.WithProxy(proxySvc), httpapi.WithDNSProviders(dnsSvc), httpapi.WithPreviewEnvs(previewSvc), httpapi.WithDiagnosisFeedback(feedbackSvc), httpapi.WithAnomaly(anomalySvc), httpapi.WithAnomalyConfig(int(anomalyInterval.Seconds()), int(anomalyCooldown.Seconds())), httpapi.WithMetricsHistory(metricsHist), httpapi.WithSecretSource(secretSrc), httpapi.WithOAuth(oauthSvc), httpapi.WithCron(cronSvc), httpapi.WithChain(chainSvc), httpapi.WithApprovals(approvalCoord, approvalStore), httpapi.WithApprovalLinks(approvalSigner), httpapi.WithConcurrency(concurrencySvc), httpapi.WithParameters(parameterSvc), httpapi.WithPromotion(promotionStore), httpapi.WithEnvironments(environmentsSvc), httpapi.WithDoraMetrics(doraMetricsSvc), httpapi.WithTemplates(templateSvc), httpapi.WithVariableGroups(varGroupSvc), httpapi.WithCustomNodes(customNodeSvc), httpapi.WithOpsChat(opsChatSvc), httpapi.WithMCP(mcpHandler, mcpTokens), httpapi.WithConfigManagement(st.DB, configDrafts, configApplyEnabled))),
+		Handler:           access.Guard(httpapi.New(webFS, access.authenticator, httpapi.WithTenancyAccounts(access.accounts), httpapi.WithTenancyRepository(access.repository), httpapi.WithDatabaseMigration(migrationRuntime), httpapi.WithSelfUpdate(selfUpdater), httpapi.WithReleaseSources(releaseSources, releaseSourceSettings), httpapi.WithKubernetes(kubernetesSvc, kubernetesController), httpapi.WithKubernetesReleases(kubernetesReleases, kubernetesProcessOwner), httpapi.WithKubernetesRollback((kubernetesRollbackCoordinator{db: st.DB, releases: kubernetesSvc, controller: kubernetesReleases, retries: retrySvc, runs: runSvc, targets: targetSvc, owner: kubernetesProcessOwner}).Start), httpapi.WithOnboarding(onboarding.New(st.DB, onboardingCapabilities)), httpapi.WithVault(credVault), httpapi.WithProjects(projectSvc), httpapi.WithProjectDisplayMode(st.DB), httpapi.WithWorkspace(workspaceSvc), httpapi.WithProductReleases(productReleases), httpapi.WithTriggers(triggerSvc), httpapi.WithPipelines(pipelineSvc), httpapi.WithPipelineSettings(pipelineSettingsSvc), httpapi.WithRuns(runSvc, pool), httpapi.WithRunRetry(retrySvc), httpapi.WithWebhooks(webhookReceiver), httpapi.WithAudit(auditRec), legacyAccountOption, httpapi.WithPlatformLogin(platformLogin), httpapi.WithAISettings(aiSvc), httpapi.WithAIGenerate(repoAnalyzer), httpapi.WithRunDiff(runDiffer), httpapi.WithSource(sourceReader), httpapi.WithRefs(refsLister), httpapi.WithArtifactStore(artStore), httpapi.WithServers(targetSvc), httpapi.WithTerminalHTTP(terminalManager), httpapi.WithRunnerConfig(runnerSvc), httpapi.WithDeploy(deploySvc), httpapi.WithReleaseGuard(guardSvc), httpapi.WithNotifications(notifySvc), httpapi.WithRetention(retentionSvc), httpapi.WithProxy(proxySvc), httpapi.WithDNSProviders(dnsSvc), httpapi.WithPreviewEnvs(previewSvc), httpapi.WithDiagnosisFeedback(feedbackSvc), httpapi.WithAnomaly(anomalySvc), httpapi.WithAnomalyConfig(int(anomalyInterval.Seconds()), int(anomalyCooldown.Seconds())), httpapi.WithMetricsHistory(metricsHist), httpapi.WithSecretSource(secretSrc), httpapi.WithOAuth(oauthSvc), httpapi.WithCron(cronSvc), httpapi.WithChain(chainSvc), httpapi.WithApprovals(approvalCoord, approvalStore), httpapi.WithApprovalLinks(approvalSigner), httpapi.WithConcurrency(concurrencySvc), httpapi.WithParameters(parameterSvc), httpapi.WithPromotion(promotionStore), httpapi.WithEnvironments(environmentsSvc), httpapi.WithDoraMetrics(doraMetricsSvc), httpapi.WithTemplates(templateSvc), httpapi.WithVariableGroups(varGroupSvc), httpapi.WithCustomNodes(customNodeSvc), httpapi.WithOpsChat(opsChatSvc), httpapi.WithMCP(mcpHandler, mcpTokens), httpapi.WithConfigManagement(st.DB, configDrafts, configApplyEnabled))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// WriteTimeout 置 0:SSE 长连接(/api/runs/{id}/events)不可被写超时切断;
@@ -1122,12 +1139,12 @@ func (r pacGitAuthResolver) AcquireGitAuth(ctx context.Context, id string) (stri
 // pacBlobFetcher adapts SourceReader for pacloader without exposing credentials.
 type pacBlobFetcher struct{ reader httpapi.SourceReader }
 
-func (b pacBlobFetcher) FetchBlob(ctx context.Context, repoURL, username, token, ref, file string) (string, bool, error) {
+func (b pacBlobFetcher) FetchBlob(ctx context.Context, repoURL, username, token, ref, file string) (string, string, bool, error) {
 	blob, err := b.reader.Blob(ctx, repoURL, username, token, ref, file)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
-	return blob.Content, blob.Degraded, nil
+	return blob.Content, blob.CommitSHA, blob.Degraded, nil
 }
 
 // pacSpecLoader 把 *pacloader.Loader 适配为 dagrun.SpecLoader:转换其同形的 SpecSource

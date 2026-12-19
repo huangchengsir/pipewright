@@ -251,6 +251,38 @@ func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []str
 			_ = d.recordOwnedResource(clean, v, "drained")
 			return code, runErr
 		}
+		// A canceled docker CLI does not prove the container is absent: the
+		// container keeps the deterministic name and random owner label, so an
+		// inspect can still decide. Other lost receipts keep their current
+		// conservative unknown state.
+		canceled := ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)
+		if !canceled {
+			v.ref.CreationUnknown = true
+			_ = d.recordOwnedResource(clean, v, "outcome_unknown")
+			return code, runErr
+		}
+		absent, id, inspectErr := d.inspectOwned(clean, v.ref)
+		if inspectErr == nil {
+			if absent {
+				_ = d.recordOwnedResource(clean, v, "drained")
+				return code, runErr
+			}
+			v.ref.ID = id
+			rmArgs := []string{"rm", "-f", id}
+			if v.ref.RemoveVolumes {
+				rmArgs = []string{"rm", "-f", "-v", id}
+			}
+			emitCmd(onLine, d.bin, rmArgs)
+			// The CLI may race the container's own --rm cleanup and report
+			// "removal already in progress". Only the follow-up inspect decides.
+			_, _ = d.cmdr.Stream(clean, d.bin, rmArgs, "", onLine)
+			if gone, _, verifyErr := d.inspectOwned(clean, v.ref); verifyErr == nil && gone {
+				_ = d.recordOwnedResource(clean, v, "drained")
+				return code, runErr
+			}
+			_ = d.recordOwnedResource(clean, v, "outcome_unknown")
+			return code, runErr
+		}
 		v.ref.CreationUnknown = true
 		_ = d.recordOwnedResource(clean, v, "outcome_unknown")
 		return code, runErr

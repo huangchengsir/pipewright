@@ -10,6 +10,8 @@ one tool replacing the "CI + Ansible/Kamal + Portainer" trio.
 [![CI](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml/badge.svg)](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[Website](https://huangchengsir.github.io/pipewright/) · [Quick start](https://huangchengsir.github.io/pipewright/docs/#quickstart)
+
 English | [简体中文](README.zh-CN.md)
 
 </div>
@@ -239,6 +241,7 @@ A normal install only needs the first two (plus `PIPEWRIGHT_PUBLIC_URL` if you r
 | `PIPEWRIGHT_ADMIN_PASSWORD` | Admin password on first launch | none (must be set) |
 | `PIPEWRIGHT_MASTER_KEY` | Credential vault master key (base64-encoded 32 bytes); or use `PIPEWRIGHT_MASTER_KEY_FILE` to point to a file | vault disabled if unset |
 | `PIPEWRIGHT_ADDR` | HTTP listen address | `:8080` |
+| `PIPEWRIGHT_OPS_CHAT_MODELS` | Optional comma-separated list of up to 31 additional model IDs for the AI operations assistant. All use the AI endpoint and credentials configured in Settings. Changes take effect after restart | configured default model only |
 | `PIPEWRIGHT_DATA_DIR` | Persistent process-identity directory for Kubernetes restart recovery; keep it stable across restarts | `.pipewright` |
 | `PIPEWRIGHT_PUBLIC_URL` | Externally reachable base URL (e.g. `https://ci.example.com`). Required for webhook callbacks, OAuth redirects, signed approval links in notifications, and PR status links | none |
 | `PIPEWRIGHT_ADMIN_USERNAME` | Admin username on first launch | `admin` |
@@ -284,6 +287,17 @@ See [database deployment and migration](docs/database-migration.md) for connecti
 | `PIPEWRIGHT_NO_IMAGE_GC` | `1` keeps built images instead of garbage-collecting them | off |
 | `PIPEWRIGHT_PAC_RUNTIME` | `1` forces pipeline-as-code on for **all** projects, ignoring the per-project toggle | off |
 | `PIPEWRIGHT_CHAIN_MAX_DEPTH` | Max pipeline-chaining depth (hard stop against runaway chains) | `5` |
+
+#### Gitea on the same machine
+
+For a native deployment with Pipewright and Gitea on the same machine, set these variables in the Pipewright service environment and restart Pipewright:
+
+    PIPEWRIGHT_LOCAL_GITEA_ORIGIN=http://localhost:3000
+    PIPEWRIGHT_LOCAL_GITEA_REPOS=team/demo.git,team/tools.git
+
+Use the exact clone URL in the project (for example, http://localhost:3000/team/demo.git). Register one HTTP(S) loopback origin and a comma-separated list of repositories in owner/repo.git format. The origin must point to a listener reachable via loopback from the Pipewright process. For an IPv6-only listener, use [::1] in both the configured origin and clone URL. HTTPS requires a certificate trusted by the Pipewright host and valid for the configured hostname or IP.
+
+Select an existing Git credential in the project for private repositories. Use the Gitea account name with a read-only token. Keep the two variables unset to leave local Gitea access disabled. After changing the list, restart Pipewright for the change to apply. Local Git reads require the registered address, including when repository caching is enabled.
 
 Maven script/toolchain builds with an enabled `.m2/repository` (or `.m2`) cache use the workspace repository, even with a script subdirectory. Explicit repository options win; empty/disabled cache settings leave commands unchanged. This does not configure Maven inside Dockerfile builds. See [build cache configuration](docs/build-cache.md).
 

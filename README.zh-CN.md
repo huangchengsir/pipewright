@@ -10,6 +10,8 @@
 [![CI](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml/badge.svg)](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[项目官网](https://huangchengsir.github.io/pipewright/) · [快速开始](https://huangchengsir.github.io/pipewright/docs/#quickstart)
+
 [English](README.md) | 简体中文
 
 </div>
@@ -190,6 +192,7 @@ v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest �
 | `PIPEWRIGHT_ADMIN_PASSWORD` | 首次启动管理员口令 | 无(须设置) |
 | `PIPEWRIGHT_MASTER_KEY` | 凭据保险库主密钥(base64 的 32 字节);或用 `PIPEWRIGHT_MASTER_KEY_FILE` 指文件 | 未配则保险库禁用 |
 | `PIPEWRIGHT_ADDR` | HTTP 监听地址 | `:8080` |
+| `PIPEWRIGHT_OPS_CHAT_MODELS` | AI 运维助手可选的额外模型 ID，逗号分隔，最多 31 个。使用设置中当前的 AI 连接与凭据，重启后生效 | 仅当前默认模型 |
 | `PIPEWRIGHT_DATA_DIR` | Kubernetes 重启恢复使用的持久进程身份目录，重启前后保持路径和内容稳定 | `.pipewright` |
 | `PIPEWRIGHT_PUBLIC_URL` | 外部可访问的基址(如 `https://ci.example.com`)。webhook 回调、OAuth 回跳、通知里的签名审批链接、PR 状态跳转链接都需要它 | 无 |
 | `PIPEWRIGHT_ADMIN_USERNAME` | 首次启动管理员用户名 | `admin` |
@@ -223,6 +226,17 @@ v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest �
 | `PIPEWRIGHT_NO_IMAGE_GC` | `1` 保留构建出的镜像,不做垃圾回收 | 关 |
 | `PIPEWRIGHT_PAC_RUNTIME` | `1` 对**所有项目**强开流水线即代码,无视各项目开关 | 关 |
 | `PIPEWRIGHT_CHAIN_MAX_DEPTH` | 流水线串联深度上限(防无限链的硬兜底) | `5` |
+
+#### 同机 Gitea
+
+Pipewright 和 Gitea 在同一台机器原生运行时，在 Pipewright 服务环境中设置以下变量，然后重启 Pipewright。
+
+    PIPEWRIGHT_LOCAL_GITEA_ORIGIN=http://localhost:3000
+    PIPEWRIGHT_LOCAL_GITEA_REPOS=team/demo.git,team/tools.git
+
+在项目中填写与登记内容完全一致的克隆地址，例如 http://localhost:3000/team/demo.git。仅登记一个 HTTP(S) 回环服务及按逗号分隔的 owner/repo.git 仓库列表。服务须可从 Pipewright 进程通过回环地址访问。如果服务仅监听 IPv6，请在服务地址与克隆地址中都使用 [::1]。使用 HTTPS 时，证书须受 Pipewright 宿主信任，并与登记的主机名或 IP 匹配。
+
+私有仓库请在项目中选择由 Gitea 账号名和只读令牌组成的 Git 凭据。两个变量都留空时，同机访问默认关闭。修改登记内容后重启生效，开启仓库缓存时也会检查登记范围。
 
 Maven 脚本或工具链构建启用 `.m2/repository`（或 `.m2`）缓存后，使用工作区根目录的仓库，不受脚本子目录影响。显式仓库选项优先，空值或禁用缓存不改变命令；不影响 Dockerfile 内的 Maven 构建。详见[构建缓存配置](docs/build-cache.md)。
 

@@ -19,6 +19,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/runretry"
+	"github.com/huangchengsir/pipewright/internal/target"
 	"github.com/huangchengsir/pipewright/internal/vault"
 )
 
@@ -459,11 +460,8 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 		}
 		run.RecordExecution(sink, run.ExecutionReal)
 		code, err := b.driver.Build(ctx, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
-		if err != nil {
-			return "", nil, fmt.Errorf("构建器无法启动")
-		}
-		if code != 0 {
-			return "", nil, ErrBuildFailed
+		if err := buildCommandError(code, err); err != nil {
+			return "", nil, err
 		}
 		digest, size, _ := b.driver.InspectImage(ctx, localTag)
 		art := &run.Artifact{
@@ -493,11 +491,8 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 		}
 		run.RecordExecution(sink, run.ExecutionReal)
 		code, err := b.driver.RunToolchain(ctx, image, workspace, "/src", env, buildCmd, pipeline.Resource{}, ToolchainRunOptions{}, onLine)
-		if err != nil && code < 0 {
-			return "", nil, fmt.Errorf("构建器无法启动")
-		}
-		if code != 0 {
-			return "", nil, ErrBuildFailed
+		if err := buildCommandError(code, err); err != nil {
+			return "", nil, err
 		}
 		var cachePaths []string
 		if b.buildCache != nil && cfg.Cache.Enabled {
@@ -508,6 +503,19 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 
 	default:
 		return "", nil, fmt.Errorf("不支持的产物类型 %q", cfg.ArtifactType)
+	}
+}
+
+func buildCommandError(code int, err error) error {
+	switch {
+	case target.IsNotStarted(err):
+		return errors.New("构建器无法启动")
+	case code > 0:
+		return ErrBuildFailed
+	case err != nil || code < 0:
+		return errors.New("无法确认构建结果")
+	default:
+		return nil
 	}
 }
 

@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useNavigationStore } from '../stores/navigation'
+import { usePermissionStore } from '../stores/permissions'
 
 // Lazy-loaded views
 const Login       = () => import('../views/Login.vue')
@@ -199,7 +200,21 @@ router.beforeEach(async (to) => {
     if (result.user.mustChangePassword && to.name !== 'settings-account') return { name: 'settings-account' }
     if (to.name === 'settings-access' && !result.user.multiTenant) return { name: 'settings-account' }
     if(result.user.multiTenant===true && to.name!=='settings-account') {
-      const navigation=useNavigationStore();await navigation.refresh()
+      const navigation = useNavigationStore()
+      await navigation.refresh()
+      // Terminals open in a new tab. Restore its selected team from the link
+      // only after verifying it is available to the current user.
+      if (to.name === 'server-terminal' && to.query.team !== undefined) {
+        const team = to.query.team
+        if (typeof team !== 'string' || !navigation.teams.some(item => item.id === team)) {
+          return { name: 'settings-account' }
+        }
+        const permissions = usePermissionStore()
+        if (permissions.activeTeam !== team) {
+          permissions.setTeam(team)
+          await navigation.refresh()
+        }
+      }
       if(!navigation.allows(to.path))return {name:'settings-account'}
     }
     return true

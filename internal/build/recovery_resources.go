@@ -42,7 +42,11 @@ func (d *shellDriver) resourceRuntime(ctx context.Context) (string, error) {
 }
 func (d *shellDriver) startOwnedResource(ctx context.Context, kind, name, owner string) (ownedService, error) {
 	v := ownedService{ref: runretry.ResourceRef{Kind: kind, Name: name, Owner: owner}}
-	if kind == "workspace_container" {
+	switch kind {
+	case "toolchain_container":
+		v.ref.CreationPending = true
+		fallthrough
+	case "workspace_container":
 		v.ref.Kind = "container"
 		v.ref.RemoveVolumes = true
 	}
@@ -119,7 +123,7 @@ func (d *shellDriver) inspectOwned(ctx context.Context, r runretry.ResourceRef) 
 // VerifyResource performs only info/inspect. A foreign label, changed daemon or
 // missing ownership proof never permits deletion or a synthetic drain result.
 func (d *shellDriver) VerifyResource(ctx context.Context, r runretry.ResourceRef) (bool, error) {
-	if r.CreationUnknown {
+	if r.CreationPending || r.CreationUnknown {
 		return false, runretry.ErrUnknown
 	}
 	if r.Kind != "container" && r.Kind != "network" {
@@ -234,9 +238,12 @@ func (d *shellDriver) serviceCreateFailed(ctx context.Context, name string, caus
 	_ = d.recordOwnedResource(context.WithoutCancel(ctx), v, "outcome_unknown")
 }
 func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []string, onLine func(string, string)) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return -1, target.NotStarted(err)
+	}
 	name := "pw-task-" + uuid.NewString()
 	owner := rand.Text()
-	v, err := d.startOwnedResource(ctx, "container", name, owner)
+	v, err := d.startOwnedResource(ctx, "toolchain_container", name, owner)
 	if err != nil {
 		return -1, err
 	}
@@ -244,23 +251,87 @@ func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []str
 	display = append([]string{"run", "--name", name}, display[1:]...)
 	emitCmd(onLine, d.bin, display)
 	code, runErr := d.cmdr.Stream(ctx, d.bin, args, "", onLine)
+	v.ref.CreationPending = false
+	if target.IsNotStarted(runErr) {
+		return code, errors.Join(runErr, d.recordToolchainResource(ctx, v, "drained"))
+	}
+	// A Docker invocation failure does not prove whether the daemon finished
+	// creating a container, even when the process itself returned code 125.
+	knownExit := code != 125 && (code == 0 && runErr == nil || knownCLIExit(ctx, code, runErr))
+	canceledLocally := v.ref.ServerID == "" && (ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded))
+	v.ref.CreationUnknown = !knownExit
+	state := "outcome_unknown"
 	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if !knownCLIExit(ctx, code, runErr) {
-		if target.IsNotStarted(runErr) {
-			_ = d.recordOwnedResource(clean, v, "drained")
-			return code, runErr
+	if (knownExit || canceledLocally) && d.toolchainRuntimeMatches(clean, v.ref) {
+		absent, id, inspectErr := d.inspectOwned(clean, v.ref)
+		switch {
+		case inspectErr == nil && absent && knownExit:
+			state = "drained"
+		case inspectErr == nil && !absent:
+			v.ref.ID = id
+			v.ref.CreationUnknown = false
+			if canceledLocally {
+				return code, errors.Join(runErr, d.cleanCanceledToolchain(ctx, v, onLine))
+			}
 		}
-		v.ref.CreationUnknown = true
-		_ = d.recordOwnedResource(clean, v, "outcome_unknown")
-		return code, runErr
 	}
-	absent, id, inspectErr := d.inspectOwned(clean, v.ref)
-	if inspectErr == nil && absent {
-		_ = d.recordOwnedResource(clean, v, "drained")
-	} else {
-		v.ref.ID = id
-		_ = d.recordOwnedResource(clean, v, "outcome_unknown")
+	persistErr := d.recordToolchainResource(ctx, v, state)
+	if persistErr != nil {
+		return code, errors.Join(runErr, persistErr)
 	}
 	return code, runErr
+}
+
+func (d *shellDriver) recordToolchainResource(ctx context.Context, v ownedService, state string) error {
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return d.recordOwnedResource(persist, v, state)
+}
+
+func (d *shellDriver) toolchainRuntimeMatches(ctx context.Context, ref runretry.ResourceRef) bool {
+	if remote, ok := d.cmdr.(*sshCommander); ok {
+		binding, err := remoteBinding(ctx, remote.execer, remote.serverID)
+		if err != nil || remote.serverID != ref.ServerID || binding != ref.ConnectionFingerprint {
+			return false
+		}
+	}
+	runtime, err := d.resourceRuntime(ctx)
+	return err == nil && runtime == ref.RuntimeID
+}
+
+func (d *shellDriver) cleanCanceledToolchain(ctx context.Context, v ownedService, onLine func(string, string)) error {
+	// Record the full ID before removal so later reconciliation can only check
+	// this container if the removal or final update is interrupted.
+	if err := d.recordToolchainResource(ctx, v, "outcome_unknown"); err != nil {
+		return err
+	}
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if !d.toolchainRuntimeMatches(clean, v.ref) {
+		return runretry.ErrUnknown
+	}
+	args := []string{"rm", "-f", "-v", v.ref.ID}
+	emitCmd(onLine, d.bin, args)
+	_, _ = d.cmdr.Stream(clean, d.bin, args, "", onLine)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for d.toolchainRuntimeMatches(clean, v.ref) {
+		absent, _, err := d.inspectOwned(clean, v.ref)
+		if err != nil {
+			break
+		}
+		if absent {
+			if d.toolchainRuntimeMatches(clean, v.ref) {
+				return d.recordToolchainResource(ctx, v, "drained")
+			}
+			break
+		}
+		select {
+		case <-clean.Done():
+			return runretry.ErrUnknown
+		case <-ticker.C:
+		}
+	}
+	return runretry.ErrUnknown
 }

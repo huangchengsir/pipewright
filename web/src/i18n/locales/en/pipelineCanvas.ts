@@ -4,6 +4,7 @@ export default {
   addStageAria: 'Add new stage',
   addStage: '+ Add stage',
   viewYaml: 'View YAML source',
+  saveBeforeCopyYaml: 'Save the canvas to copy its YAML.',
   pickerTitleChange: 'Change job type',
   pickerTitleAdd: 'Add job',
   stageBuild: 'Build',

@@ -13,6 +13,8 @@ import (
 
 // ResourceRef is private encrypted ownership evidence, never a public DTO.
 type ResourceRef struct {
+	// A failed result write must leave an unresolved launch, not an absent resource.
+	CreationPending                                                         bool
 	CreationUnknown                                                         bool
 	RemoveVolumes                                                           bool
 	RootID, AttemptID, NodeKey, ProcessOwner                                string
@@ -94,7 +96,7 @@ func (e *execution) TrackResource(ctx context.Context, r ResourceRef) (string, e
 	return id, err
 }
 func (e *execution) UpdateResource(ctx context.Context, id string, r ResourceRef, state string) error {
-	if state != "active" && state != "drained" && state != "outcome_unknown" {
+	if state != "active" && state != "drained" && state != "outcome_unknown" || state == "drained" && (r.CreationPending || r.CreationUnknown) {
 		return ErrInvalid
 	}
 	records, err := e.svc.Resources(ctx, e.runID)
@@ -120,7 +122,7 @@ func (e *execution) UpdateResource(ctx context.Context, id string, r ResourceRef
 	if old.Ref.Kind != r.Kind || old.Ref.Name != r.Name || old.Ref.Owner != r.Owner || old.Ref.RuntimeID != r.RuntimeID || old.Ref.ServerID != r.ServerID || old.Ref.Path != r.Path || old.Ref.ConnectionFingerprint != r.ConnectionFingerprint || old.Ref.ID != "" && old.Ref.ID != r.ID {
 		return ErrConflict
 	}
-	if old.Ref.CreationUnknown && !r.CreationUnknown || old.Ref.RemoveVolumes != r.RemoveVolumes {
+	if old.Ref.CreationUnknown && !r.CreationUnknown || !old.Ref.CreationPending && r.CreationPending || old.Ref.RemoveVolumes != r.RemoveVolumes {
 		return ErrConflict
 	}
 	cipher, err := e.svc.seal("resource", e.l.root, id, r)
@@ -244,7 +246,7 @@ func (s *Service) Reconcile(ctx context.Context, id string) (*ReconcileResult, e
 			verified[r.ID] = true
 			continue
 		}
-		if r.Ref.CreationUnknown {
+		if r.Ref.CreationPending || r.Ref.CreationUnknown {
 			out.Reasons = append(out.Reasons, Reason{Code: "resource_creator_unknown", NodeKey: r.Ref.NodeKey})
 			continue
 		}

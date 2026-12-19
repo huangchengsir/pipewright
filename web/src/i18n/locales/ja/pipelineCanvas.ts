@@ -4,6 +4,7 @@ export default {
   addStageAria: '新しいステージを追加',
   addStage: '+ ステージを追加',
   viewYaml: 'YAML ソースを表示',
+  saveBeforeCopyYaml: 'キャンバスを保存すると YAML をコピーできます。',
   pickerTitleChange: 'ジョブタイプを変更',
   pickerTitleAdd: 'ジョブを追加',
   stageBuild: 'ビルド',

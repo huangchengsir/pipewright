@@ -1032,6 +1032,7 @@ revisionCoordinator.synchronizeInitial(() => !initialTouched.value && !stagesDir
             :project="project ?? undefined"
             :environment-auto-push-possible="environmentAutoPushPossible"
             :stages="editStages"
+            :stages-dirty="stagesDirty"
             :yaml="historyDraft?.yaml ?? pipeline.yaml"
             :credentials="credentials"
             :servers="servers"

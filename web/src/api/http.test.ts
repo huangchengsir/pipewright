@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { http, HttpError } from './http'
 import { configRevisionOf } from './configRevision'
+import { opsAuthEpoch } from '../utils/opsAuth'
 
 /** Build a minimal Response-like object the wrapper understands. */
 function jsonResponse(status: number, body: unknown, ok = status < 400): Response {
@@ -45,6 +46,21 @@ describe('http client', () => {
   it('terminal requests reject on 401 so their lifetime can end', async () => {
     fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'unauthorized', message: 'expired' } }, false))
     await expect(http.get('/api/servers/s/terminal/sessions/id?after=0', { throwOnUnauthorized: true })).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('does not reset the active session when a disposed terminal create returns 401', async () => {
+    let respond!: (response: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+    let active = true
+    const epoch = opsAuthEpoch()
+    const request = http.post('/api/servers/s/terminal/sessions', {}, {
+      throwOnUnauthorized: true,
+      handleUnauthorized: () => active,
+    })
+    active = false
+    respond(jsonResponse(401, { error: { code: 'unauthorized', message: 'expired' } }))
+    await expect(request).rejects.toMatchObject({ status: 401 })
+    expect(opsAuthEpoch()).toBe(epoch)
   })
 
   it('sends GET without a body and parses JSON', async () => {

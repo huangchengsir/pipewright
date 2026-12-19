@@ -512,6 +512,28 @@ describe('ProjectPipeline draft save scope (#190/#193)', () => {
     expect(saveStatus().props('state')).toBe('saved')
     expect(wrapper!.find('#tab-triggers').classes()).not.toContain('tab-btn--dirty')
   })
+  it('blocks copying older YAML until a canvas change is saved', async () => {
+    storedPipeline.stages = [{ id: 'source', name: 'Source', kind: 'source', jobs: [] }]
+    storedPipeline.yaml = 'stages: [{id: source}]\n'
+    const normalPut = vi.mocked(http.put).getMockImplementation()!
+    const updatedYaml = 'stages: [{id: source}, {kind: deploy}]\n'
+    vi.mocked(http.put).mockImplementation(async (url, input, options) => {
+      if (url === `${prefix}/pipeline`) storedPipeline.yaml = updatedYaml
+      return normalPut(url, input, options)
+    })
+
+    await render('canvas', true)
+    await wrapper!.get('.yaml-toggle').trigger('click')
+    const copyButton = wrapper!.get<HTMLButtonElement>('.yaml-copy')
+    expect(copyButton.element.disabled).toBe(false)
+    await wrapper!.get('.add-stage-btn').trigger('click')
+    expect(copyButton.element.disabled).toBe(true)
+    expect(wrapper!.get('.yaml-actions [role="status"]').text()).toBe('保存画板后可复制 YAML。')
+    await clickSave()
+    expect(copyButton.element.disabled).toBe(false)
+    expect(wrapper!.get('.yaml-code').element.textContent).toBe(updatedYaml)
+  })
+
   it('preserves an unblurred drawer edit when an unchanged save is acknowledged', async () => {
     storedPipeline.stages = [{ id: 's', name: 'Build', kind: 'build', jobs: [{ id: 'j', name: 'Before', summary: '', type: 'script', config: { script: 'true' } }] }]
     await render('canvas', true)

@@ -82,17 +82,10 @@ func (b *Builder) runScriptStep(ctx context.Context, sink run.StepSink, ordinal 
 		return err
 	}
 	code, err := b.driver.RunToolchain(ctx, step.Image, workspace, workdir, env, cmd, step.Resource, opts, onLine)
-	if err != nil && code < 0 {
-		// 容器无法启动(镜像拉取失败/CLI 不可用等);ctx 取消时 code<0 但 ctx.Err 命中,由调用方归一。
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return run.ErrCanceled
-		}
-		return ErrBuildFailed
-	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return run.ErrCanceled
 	}
-	if code != 0 {
+	if err != nil || code != 0 {
 		return ErrBuildFailed
 	}
 	return nil

@@ -155,7 +155,11 @@ function closeOpsModal(): void {
 function openTerminal(s: Server): void {
  if(!executable(s,"server.terminal"))return
   // 全屏终端在**新标签页**打开,保留当前服务器列表页(终端是长会话,不该顶掉原页面)。
-  const route = router.resolve({ name: 'server-terminal', params: { id: s.id } })
+  const route = router.resolve({
+    name: 'server-terminal',
+    params: { id: s.id },
+    query: session.user?.multiTenant ? { team: permissions.activeTeam } : undefined,
+  })
   window.open(route.href, '_blank', 'noopener')
 }
 

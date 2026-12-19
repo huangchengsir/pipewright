@@ -16,15 +16,17 @@
 package build
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/huangchengsir/pipewright/internal/pipeline"
+	"github.com/huangchengsir/pipewright/internal/target"
 )
 
 // 领域错误。错误体绝不含明文凭据/master key。
@@ -45,9 +47,9 @@ var candidateBinaries = []string{"docker", "nerdctl", "podman"}
 // Stream 执行并把 stdout/stderr 逐行回调 onLine(stream ∈ "stdout"|"stderr"),用于实时喂日志;
 // stdin 非空时作为子进程标准输入(用于 docker login --password-stdin,口令绝不进 argv/日志)。
 type Commander interface {
-	// Run 执行命令,返回合并后的 stdout、stderr 与退出码。exitCode<0 表示无法启动(命令不存在等)。
+	// Run 执行命令，返回收集到的 stdout、stderr 与退出码。exitCode<0 表示没有可用的数字退出码。
 	Run(ctx context.Context, name string, args []string, stdin string) (stdout, stderr string, exitCode int, err error)
-	// Stream 执行命令,逐行回调 onLine(stream, line)。返回退出码;exitCode<0 表示无法启动。
+	// Stream 执行命令，逐行回调 onLine(stream, line)。启动失败可用 target.IsNotStarted 区分。
 	Stream(ctx context.Context, name string, args []string, stdin string, onLine func(stream, line string)) (exitCode int, err error)
 }
 
@@ -57,56 +59,96 @@ type Commander interface {
 // 命令名 + 参数以 array 传入,绝不经 shell 解释(无注入面)。stdin 仅用于 --password-stdin。
 type execCommander struct{}
 
+// Bound pipe draining after cancellation or process exit, even when a child
+// of the CLI still holds an inherited descriptor.
+const commandOutputWait = 2 * time.Second
+
 func (execCommander) Run(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = commandOutputWait
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	var outBuf, errBuf strings.Builder
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return "", "", -1, target.NotStarted(err)
+	}
+	err := cmd.Wait()
 	exitCode := exitCodeOf(err)
 	return outBuf.String(), errBuf.String(), exitCode, err
 }
 
 func (execCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(stream, line string)) (int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = commandOutputWait
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return -1, err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return -1, err
+	var stdout, stderr commandLogWriter
+	if onLine != nil {
+		stdout.emit = func(line string) { onLine("stdout", line) }
+		stderr.emit = func(line string) { onLine("stderr", line) }
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	} else {
+		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	}
 	if err := cmd.Start(); err != nil {
-		return -1, err
+		return -1, target.NotStarted(err)
 	}
 
-	// 并发逐行抽取 stdout/stderr(逐行回调 onLine);两路读完才 Wait,避免管道缓冲填满阻塞子进程。
-	done := make(chan struct{}, 2)
-	scan := func(r io.Reader, stream string) {
-		defer func() { done <- struct{}{} }()
-		sc := bufio.NewScanner(r)
-		// 放大单行上限(默认 64KB 易被超长构建行截断)。
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			if onLine != nil {
-				onLine(stream, sc.Text())
+	err := cmd.Wait()
+	// Wait also joins the writer goroutines, so flushing either tail here is safe.
+	stdout.flushTail()
+	stderr.flushTail()
+	return exitCodeOf(err), err
+}
+
+const maxCommandLogLine = 1024 * 1024
+
+type commandLogWriter struct {
+	emit      func(string)
+	pending   []byte
+	overLimit bool
+}
+
+func (w *commandLogWriter) Write(p []byte) (int, error) {
+	written := len(p)
+	for len(p) > 0 {
+		line, rest, complete := bytes.Cut(p, []byte{'\n'})
+		if !w.overLimit {
+			if len(line) > maxCommandLogLine-len(w.pending) {
+				// The sink masks secrets per line. Drop all of an oversized line
+				// so a secret spanning output chunks cannot escape that masking.
+				w.pending = nil
+				w.overLimit = true
+			} else {
+				w.pending = append(w.pending, line...)
 			}
 		}
+		p = rest
+		if complete {
+			w.flush()
+		}
 	}
-	go scan(stdoutPipe, "stdout")
-	go scan(stderrPipe, "stderr")
-	<-done
-	<-done
+	return written, nil
+}
 
-	err = cmd.Wait()
-	return exitCodeOf(err), err
+func (w *commandLogWriter) flush() {
+	if w.overLimit {
+		w.emit("[build: oversized log line omitted]")
+	} else {
+		w.emit(strings.TrimSuffix(string(w.pending), "\r"))
+	}
+	w.pending = w.pending[:0]
+	w.overLimit = false
+}
+
+func (w *commandLogWriter) flushTail() {
+	if len(w.pending) > 0 || w.overLimit {
+		w.flush()
+	}
 }
 
 // exitCodeOf 从 exec 错误提取退出码:nil → 0;ExitError → 真实退出码;其它(无法启动/被 kill)→ -1。

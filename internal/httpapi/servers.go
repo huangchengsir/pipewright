@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/huangchengsir/pipewright/internal/i18n"
 	"github.com/huangchengsir/pipewright/internal/target"
 )
 
@@ -244,7 +245,7 @@ func makeTestServerHandler(svc target.Service) http.HandlerFunc {
 		}
 		var errStr *string
 		if res.Err != "" {
-			s := res.Err
+			s := i18n.T(localeOf(w), res.Err)
 			errStr = &s
 		}
 		writeJSON(w, http.StatusOK, serverTestDTO{

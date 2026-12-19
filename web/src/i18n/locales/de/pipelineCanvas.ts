@@ -4,6 +4,7 @@ export default {
   addStageAria: 'Neue Phase hinzufügen',
   addStage: '+ Phase hinzufügen',
   viewYaml: 'YAML-Quelltext anzeigen',
+  saveBeforeCopyYaml: 'Speichern Sie die Arbeitsfläche, um das YAML zu kopieren.',
   pickerTitleChange: 'Job-Typ ändern',
   pickerTitleAdd: 'Job hinzufügen',
   stageBuild: 'Build',

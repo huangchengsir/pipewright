@@ -27,7 +27,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/dag"
 	"github.com/huangchengsir/pipewright/internal/store"
-	yaml "gopkg.in/yaml.v3"
 )
 
 // 阶段 kind 枚举(DB 存于 spec_json;JSON 字段 camelCase)。
@@ -171,6 +170,12 @@ func (s *service) Get(ctx context.Context, projectID string) (*Config, error) {
 
 	cfg, err := s.load(ctx, projectID)
 	if err == nil {
+		// Older rows contain a display-only YAML projection. Read from the saved
+		// graph before filling project defaults so an export is always importable.
+		cfg.YAML, err = renderYAML(cfg.Spec)
+		if err != nil {
+			return nil, err
+		}
 		// 给 git_source 任务预填项目绑定的仓库/分支/凭据(字段留空时)+ 卡片摘要,
 		// 使画布源节点直接展示项目源码信息(经 YAML 导入/手编保存的 source 任务常为空)。
 		s.fillSourceDefaults(ctx, projectID, &cfg.Spec)
@@ -669,51 +674,6 @@ func isValidKind(kind string) bool {
 	default:
 		return false
 	}
-}
-
-// yamlSpec / yamlStage / yamlJob 是 YAML 渲染用的稳定形状(确定性字段顺序;
-// 仅用于展示/导出,与持久化 JSON 解耦)。
-type yamlSpec struct {
-	Stages []yamlStage `yaml:"stages"`
-}
-
-type yamlStage struct {
-	Name string    `yaml:"name"`
-	Kind string    `yaml:"kind"`
-	Jobs []yamlJob `yaml:"jobs"`
-}
-
-type yamlJob struct {
-	Name    string         `yaml:"name"`
-	Type    string         `yaml:"type"`
-	Summary string         `yaml:"summary,omitempty"`
-	Config  map[string]any `yaml:"config,omitempty"`
-}
-
-// renderYAML 把 spec 渲染为确定性 YAML 文本(供"查看源码"/导出)。
-func renderYAML(spec Spec) (string, error) {
-	ys := yamlSpec{Stages: make([]yamlStage, 0, len(spec.Stages))}
-	for _, st := range spec.Stages {
-		jobs := make([]yamlJob, 0, len(st.Jobs))
-		for _, jb := range st.Jobs {
-			var cfg map[string]any
-			if len(jb.Config) > 0 {
-				cfg = jb.Config
-			}
-			jobs = append(jobs, yamlJob{
-				Name:    jb.Name,
-				Type:    jb.Type,
-				Summary: jb.Summary,
-				Config:  cfg,
-			})
-		}
-		ys.Stages = append(ys.Stages, yamlStage{Name: st.Name, Kind: st.Kind, Jobs: jobs})
-	}
-	out, err := yaml.Marshal(ys)
-	if err != nil {
-		return "", fmt.Errorf("pipeline: render yaml: %w", err)
-	}
-	return string(out), nil
 }
 
 // isForeignKeyErr 判断错误是否为外键约束失败(modernc sqlite 文本含 FOREIGN KEY)。

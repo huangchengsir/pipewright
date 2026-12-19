@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -103,8 +104,25 @@ func isBuildImageJob(jobType string) bool {
 // reportSink 可选(nil = 不持久化测试报告,但质量门禁阻断仍生效;Story 8-6 / FR-8-6)。
 func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecutor {
 	return func(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter) (stageErr error) {
+		if err := tenancy.VerifyExecution(ctx); err != nil {
+			return err
+		}
 		if ex, ok := runretry.ExecutionFrom(ctx); ok {
 			return b.runRecoveryStage(ctx, r, stage, rep, reportSink, ex)
+		}
+		if kubernetesStage(stage) {
+			if len(stage.Jobs) != 1 {
+				return pipeline.ErrKubernetesConfig
+			}
+			j := stage.Jobs[0]
+			_ = rep.JobRunning(ctx, j.ID)
+			err := b.runKubernetesJob(ctx, r, j, rep.JobReporter(j.ID))
+			status := run.StepSuccess
+			if err != nil {
+				status = run.StepFailed
+			}
+			_ = rep.JobDone(context.WithoutCancel(ctx), j.ID, status)
+			return err
 		}
 		images := &stageImageArtifacts{}
 		defer func() {
@@ -142,8 +160,19 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 				_ = rep.JobRunning(ctx, jb.ID)
 				jr := rep.JobReporter(jb.ID)
 				if strings.TrimSpace(jb.Type) == "git_source" {
-					for _, line := range gitSourceLogLines(jb, r) {
-						_ = jr.Log(ctx, streamStdout, line)
+					if _, enabled := run.SourceFromContext(ctx); enabled {
+						if err := b.resolveRunSource(ctx, r); err != nil {
+							_ = jr.Log(ctx, streamStderr, "source checkout or commit binding failed")
+							_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
+							return err
+						}
+						source, _ := run.SourceFromContext(ctx)
+						_ = jr.Log(ctx, streamStdout, "confirmed source commit: "+source.CommitSHA)
+						_ = jr.Log(ctx, streamStdout, "source ref: "+source.RefName)
+					} else {
+						for _, line := range gitSourceLogLines(jb, r) {
+							_ = jr.Log(ctx, streamStdout, line)
+						}
 					}
 				} else {
 					if strings.TrimSpace(jb.Type) != "push_image" {
@@ -257,7 +286,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 					}
 					// 注入顺序:运行参数 → 上游 job 输出(carriedEnv)→ 流水线级变量(「变量与缓存」,
 					// 含 secret,vault 即取即用)→ 所选环境变量 → job 自身 env → PIPEWRIGHT_ENV(系统,末位防覆盖)。
-					step.Env = scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, carriedEnv, step.Env)
+					step.Env = appendSourceEnv(ctx, r, scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, carriedEnv, step.Env))
 					// 旁挂服务网络:脚本容器加入,按服务名互访。
 					if svcNetwork != "" {
 						step.Resource.Network = svcNetwork
@@ -432,6 +461,9 @@ func (b *Builder) runStageJobsDAG(
 	jobEnvOut := make(map[string][]pipeline.BuildVar, len(stage.Jobs)) // jobID → 该 job 产出的 env(供下游合并)
 
 	runJob := func(ctx context.Context, id string) error {
+		if err := tenancy.VerifyExecution(ctx); err != nil {
+			return err
+		}
 		if canceled(ctx) {
 			return run.ErrCanceled
 		}
@@ -602,7 +634,7 @@ func (b *Builder) runScriptJobIsolated(
 	// 注入顺序:运行参数 → 上游 job 输出 → 流水线级变量(「变量与缓存」,含 secret,vault 即取即用)
 	// → 所选环境变量 → job 自身 env(后者覆盖同名)。此前流水线级变量只注入镜像构建路径、不到 script 步骤(漏),
 	// 导致脚本节点拿不到「变量与缓存」里配的 secret(如发版的 GITHUB_TOKEN)。本修复补齐。
-	step.Env = scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, upstreamEnv, step.Env)
+	step.Env = appendSourceEnv(ctx, r, scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, upstreamEnv, step.Env))
 	if svcNetwork != "" {
 		step.Resource.Network = svcNetwork
 	}
@@ -824,6 +856,15 @@ func (b *Builder) runNotifyJob(ctx context.Context, rep dagrun.StageReporter, jb
 
 // resolveChannel 把节点配的「渠道 id 或名称」解析为 (id, name);找不到返回空。
 func (b *Builder) resolveChannel(ctx context.Context, ref string) (id, name string) {
+	if resolver, ok := b.notifier.(interface {
+		ResolveChannel(context.Context, string) (string, string, error)
+	}); ok {
+		id, name, err := resolver.ResolveChannel(ctx, ref)
+		if err != nil {
+			return "", ""
+		}
+		return id, name
+	}
 	if ch, err := b.notifier.Get(ctx, ref); err == nil && ch != nil {
 		return ch.ID, ch.Name
 	}

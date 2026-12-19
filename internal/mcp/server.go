@@ -8,8 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	log "github.com/huangchengsir/pipewright/internal/logging"
 	"io"
-	"log"
 	"regexp"
 	"sort"
 	"strings"
@@ -26,6 +26,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"github.com/huangchengsir/pipewright/internal/version"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -57,6 +58,8 @@ type AuditWriter interface {
 type VerifyFunc func(context.Context) (*auth.MCPToken, error)
 
 type Dependencies struct {
+	Workspace       WorkspaceReader
+	BindToken       func(context.Context, *auth.MCPToken) (context.Context, error)
 	Configs         *configdraft.Service
 	Projects        ProjectReader
 	Pipelines       PipelineReader
@@ -121,6 +124,26 @@ func NewServer(d Dependencies, verify VerifyFunc, requestContexts ...context.Con
 			}
 		})
 	}
+	// The SDK does not inherit HTTP context values. Install the verified token
+	// principal explicitly on every protocol method, never browser cookie claims.
+	if d.BindToken != nil {
+		s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+			return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+				if verify == nil {
+					return nil, auth.ErrMCPTokenInvalid
+				}
+				token, err := verify(ctx)
+				if err != nil {
+					return nil, auth.ErrMCPTokenInvalid
+				}
+				ctx, err = d.BindToken(ctx, token)
+				if err != nil {
+					return nil, auth.ErrMCPTokenInvalid
+				}
+				return next(ctx, method, req)
+			}
+		})
+	}
 	projectFields := map[string]any{"projectId": stringSchema(36)}
 	runFields := map[string]any{"runId": stringSchema(36)}
 	addTool(s, "projects_list", true, schema(map[string]any{"page": integerSchema(1, 32), "pageSize": integerSchema(1, 32)}), verify, d.RegisterSecrets, func(ctx context.Context, t *auth.MCPToken, in ListInput) (any, error) {
@@ -135,6 +158,22 @@ func NewServer(d Dependencies, verify VerifyFunc, requestContexts ...context.Con
 		}
 		if in.Page < 1 || in.Page > 32 || in.PageSize < 1 || in.PageSize > 32 {
 			return nil, ErrInvalidArgument
+		}
+		if reader, ok := d.Projects.(interface {
+			ListMCPProjects(context.Context, []string, int, int) ([]project.Project, int, error)
+		}); ok {
+			projects, total, err := reader.ListMCPProjects(ctx, t.ProjectIDs, in.Page, in.PageSize)
+			if err != nil {
+				return nil, err
+			}
+			items := []any{}
+			for _, p := range projects {
+				items = append(items, map[string]any{"id": p.ID, "name": d.safeText(p.Name), "defaultBranch": d.safeBranch(p.DefaultBranch)})
+			}
+			return map[string]any{"projects": items, "page": in.Page, "hasMore": in.Page*in.PageSize < total, "untrustedData": true}, nil
+		}
+		if t.OwnerModeEpoch != 0 {
+			return nil, ErrUnavailable
 		}
 		ids := append([]string(nil), t.ProjectIDs...)
 		sort.Strings(ids)
@@ -243,7 +282,7 @@ func NewServer(d Dependencies, verify VerifyFunc, requestContexts ...context.Con
 			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
 			if err := d.Audit.Record(auditCtx, audit.Entry{Actor: "mcp:" + t.ID, Action: "mcp_pipeline.trigger", TargetType: "run", TargetID: rn.ID, Detail: map[string]any{"projectId": in.ProjectID, "dispatchState": rn.DispatchState}}); err != nil {
-				log.Print("[mcp] trigger audit write failed")
+				log.Printf("[mcp] trigger audit write failed")
 			}
 		}
 		out := d.triggerSummary(rn)
@@ -326,6 +365,9 @@ func NewServer(d Dependencies, verify VerifyFunc, requestContexts ...context.Con
 	if d.Configs != nil {
 		addConfigTools(s, d.Configs, verify)
 	}
+	if d.Workspace != nil {
+		addWorkspaceTools(s, d, verify)
+	}
 	return s
 }
 
@@ -353,7 +395,7 @@ func addTool[In any](s *sdk.Server, name string, readonly bool, input map[string
 			return toolError(auth.ErrMCPTokenInvalid), nil
 		}
 		var in In
-		if isConfigTool(name) && (len(req.Params.Arguments) > 16*1024 || !utf8.Valid(req.Params.Arguments) || !uniqueJSONKeys(req.Params.Arguments)) {
+		if (isConfigTool(name) || name == "workspace_application_get") && (len(req.Params.Arguments) > 16*1024 || !utf8.Valid(req.Params.Arguments) || !uniqueJSONKeys(req.Params.Arguments)) {
 			return toolError(ErrInvalidArgument), nil
 		}
 		if !bytes.HasPrefix(bytes.TrimSpace(req.Params.Arguments), []byte("{")) {
@@ -366,6 +408,7 @@ func addTool[In any](s *sdk.Server, name string, readonly bool, input map[string
 		}
 		dec := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 		dec.DisallowUnknownFields()
+		dec.UseNumber()
 		if err := dec.Decode(&in); err != nil {
 			return toolError(ErrInvalidArgument), nil
 		}
@@ -397,18 +440,23 @@ func addTool[In any](s *sdk.Server, name string, readonly bool, input map[string
 }
 
 var toolDescriptions = map[string]string{
-	"projects_list":    "List only projects authorized by this access token. Use the returned project ID for subsequent calls.",
-	"pipeline_get":     "Read the stored pipeline's stage/job summary and approval gates, without scripts or secrets. Pipeline-as-code projects may execute repository configuration instead.",
-	"pipeline_trigger": "Run an authorized project's existing pipeline, which may deploy. Supply a stable requestId for this intended run; repeat the same ID after a lost response, never a fresh ID. Human approvals remain required.",
-	"run_get":          "Read a known authorized run's current status and steps. Building successfully is not proof that deployment succeeded; inspect deployments_get as well.",
-	"run_wait":         "Wait up to waitSeconds for a terminal state or human approval. A timeout/cancel stops only this wait, not the run. Continue with the same runId.",
-	"deployments_get":  "Read per-server deployment records for a run, including partial failure and rollback. Artifact versions are candidates, not verified current versions; liveVerified is false.",
+	"workspace_application_get": "Read the organization assignment of one application already authorized by this token. projectId retains its existing pipeline/application identity. This tool does not list directories, count other applications, change assignments or release products.",
+	"projects_list":             "List only projects authorized by this access token. Use the returned project ID for subsequent calls.",
+	"pipeline_get":              "Read the stored pipeline's stage/job summary and approval gates, without scripts or secrets. Pipeline-as-code projects may execute repository configuration instead.",
+	"pipeline_trigger":          "Run an authorized project's existing pipeline, which may deploy. Supply a stable requestId for this intended run; repeat the same ID after a lost response, never a fresh ID. Human approvals remain required.",
+	"run_get":                   "Read a known authorized run's current status and steps. Building successfully is not proof that deployment succeeded; inspect deployments_get as well.",
+	"run_wait":                  "Wait up to waitSeconds for a terminal state or human approval. A timeout/cancel stops only this wait, not the run. Continue with the same runId.",
+	"deployments_get":           "Read per-server deployment records for a run, including partial failure and rollback. Artifact versions are candidates, not verified current versions; liveVerified is false.",
 }
 
 func toolError(err error) *sdk.CallToolResult {
 	code := "service_unavailable"
 	var configErr configdraft.Error
 	switch {
+	case errors.Is(err, tenancy.ErrForbidden):
+		code = "permission_denied"
+	case errors.Is(err, tenancy.ErrConflict):
+		code = "permission_state_changed"
 	case errors.As(err, &configErr):
 		code = configdraft.Code(err)
 	case errors.Is(err, auth.ErrMCPTokenInvalid):

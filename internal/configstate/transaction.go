@@ -25,11 +25,21 @@ type transaction struct {
 	DBTX
 	db       *sql.DB
 	readOnly bool
+	admitted bool
 	mu       sync.Mutex
 	hooks    []func()
 	finished bool
 }
 type contextKey struct{}
+type writeAdmissionKey struct{}
+type writeAdmission func(context.Context, *sql.DB) error
+
+// WithWriteAdmission installs a server-owned fence before any business row is
+// locked. Adapters must attach it before opening the outer transaction.
+func WithWriteAdmission(ctx context.Context, fn func(context.Context, *sql.DB) error) context.Context {
+	return context.WithValue(ctx, writeAdmissionKey{}, writeAdmission(fn))
+}
+
 type binding struct {
 	db *sql.DB
 	q  DBTX
@@ -85,6 +95,13 @@ func withTx(ctx context.Context, db *sql.DB, readOnly bool, fn func(DBTX) error)
 		if t, ok := b.q.(*transaction); ok && t.readOnly && !readOnly {
 			return ErrReadOnly
 		}
+		if !readOnly {
+			if admission, _ := ctx.Value(writeAdmissionKey{}).(writeAdmission); admission != nil {
+				if t, ok := b.q.(*transaction); !ok || !t.admitted {
+					return errors.New("configstate: write admission attached after transaction began")
+				}
+			}
+		}
 		return fn(b.q)
 	}
 	if !readOnly {
@@ -94,10 +111,16 @@ func withTx(ctx context.Context, db *sql.DB, readOnly bool, fn func(DBTX) error)
 	var commit func() error
 	var rollback func()
 	var closeConn func()
-	if store.DialectOf(db) == store.MySQL {
+	if store.DialectOf(db).RowLocks() {
 		opts := &sql.TxOptions{ReadOnly: readOnly, Isolation: sql.LevelReadCommitted}
 		if readOnly {
 			opts.Isolation = sql.LevelRepeatableRead
+		}
+		if store.DialectOf(db) == store.DM && readOnly {
+			opts.Isolation = sql.LevelSerializable
+		}
+		if store.DialectOf(db) == store.SQLServer {
+			opts.ReadOnly = false
 		}
 		tx, err := db.BeginTx(ctx, opts)
 		if err != nil {
@@ -106,7 +129,7 @@ func withTx(ctx context.Context, db *sql.DB, readOnly bool, fn func(DBTX) error)
 		q, commit = tx, tx.Commit
 		rollback = func() { _ = tx.Rollback() }
 		closeConn = func() {}
-	} else {
+	} else if store.DialectOf(db) == store.SQLite {
 		conn, err := db.Conn(ctx)
 		if err != nil {
 			return err
@@ -130,6 +153,8 @@ func withTx(ctx context.Context, db *sql.DB, readOnly bool, fn func(DBTX) error)
 			_, _ = conn.ExecContext(cleanup, "ROLLBACK")
 		}
 		closeConn = func() { _ = conn.Close() }
+	} else {
+		return errors.New("configstate: unsupported database dialect")
 	}
 	t := &transaction{DBTX: q, db: db, readOnly: readOnly}
 	closed := false
@@ -142,6 +167,14 @@ func withTx(ctx context.Context, db *sql.DB, readOnly bool, fn func(DBTX) error)
 		t.finished = true
 		t.mu.Unlock()
 	}()
+	if !readOnly {
+		if admission, _ := ctx.Value(writeAdmissionKey{}).(writeAdmission); admission != nil {
+			if err := admission(WithTxContext(ctx, db, t), db); err != nil {
+				return err
+			}
+			t.admitted = true
+		}
+	}
 	if err := fn(t); err != nil {
 		return err
 	}

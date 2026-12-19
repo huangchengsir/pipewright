@@ -2,14 +2,16 @@ package run
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	log "github.com/huangchengsir/pipewright/internal/logging"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/mask"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 )
 
 // defaultConcurrency 是 worker pool 默认并发上限(有界;NFR-4 内存约束)。
@@ -424,6 +426,57 @@ func (p *WorkerPool) execute(runID string) {
 		}
 	}()
 
+	// Verify the persistent principal before reading configuration or secrets.
+	enabled, authErr := tenancy.Enabled(runCtx, p.svc.db)
+	var productRelease int
+	if authErr == nil {
+		authErr = p.svc.db.QueryRowContext(runCtx, `SELECT COUNT(*) FROM mcp_run_requests m WHERE m.scope LIKE 'product-release:%' AND (m.run_id=? OR EXISTS (SELECT 1 FROM run_retry_attempts a WHERE a.run_id=? AND a.root_id=m.run_id))`, runID, runID).Scan(&productRelease)
+		if authErr == nil && productRelease != 0 {
+			runCtx = context.WithValue(runCtx, productReleaseKey{}, true)
+		}
+	}
+	if authErr == nil && !enabled {
+		var managed int
+		authErr = p.svc.db.QueryRowContext(runCtx, `SELECT COUNT(*) FROM access_run_authorizations WHERE run_id=?`, runID).Scan(&managed)
+		if authErr == nil && managed != 0 {
+			authErr = tenancy.ErrForbidden
+		}
+	}
+	if authErr == nil && enabled {
+		if p.svc.executionAuthorizer == nil {
+			authErr = tenancy.ErrForbidden
+		} else {
+			var digest string
+			digest, authErr = p.svc.executionAuthorizer.Digest(runCtx, runID)
+			if authErr == nil {
+				runCtx = tenancy.RunContext(runCtx, p.svc.db, runID, digest)
+				runCtx = tenancy.WithExecutionVerifier(runCtx, func(ctx context.Context) error { return p.svc.executionAuthorizer.Verify(ctx, runID) })
+				var admission string
+				admission, authErr = tenancy.RunAdmissionAction(runCtx, p.svc.db, runID)
+				if authErr == nil {
+					authErr = tenancy.CheckRunPermission(runCtx, p.svc.db, admission, runID, "")
+				}
+			}
+		}
+	}
+	if authErr == nil && !enabled && productRelease != 0 {
+		checker, ok := p.svc.executionAuthorizer.(interface {
+			VerifyPrepared(context.Context, string) error
+		})
+		if !ok {
+			authErr = tenancy.ErrForbidden
+		} else {
+			verify := func(ctx context.Context) error { return checker.VerifyPrepared(ctx, runID) }
+			authErr = verify(runCtx)
+			runCtx = tenancy.WithActionBoundary(runCtx, verify)
+		}
+	}
+	if authErr != nil {
+		p.svc.failToTerminal(runID)
+		sink.reconcile(StatusFailed)
+		return
+	}
+
 	// queued → running(CAS:若已被取消为 failed 则放弃)。
 	if err := p.svc.claimRunActivity(runCtx, runID); err != nil {
 		if errors.Is(err, ErrInvalidTransition) {
@@ -473,6 +526,19 @@ func (p *WorkerPool) execute(runID string) {
 		runErr = p.runner.Run(runCtx, r, sink)
 	}
 
+	if errors.Is(runErr, ErrSuspended) {
+		// This is controller settlement, not a user-facing resource read. Preserve
+		// the external suspension fact even if its initiator has since been revoked.
+		var status string
+		var finished sql.NullString
+		err := p.svc.db.QueryRowContext(context.Background(), `SELECT status,finished_at FROM pipeline_runs WHERE id=?`, runID).Scan(&status, &finished)
+		if err == nil && status == StatusWaitingAction && !finished.Valid {
+			sink.persistExecution()
+			p.svc.bus.publish(Event{Kind: EventStatus, RunID: runID, Status: StatusWaitingAction})
+			return
+		}
+		runErr = errors.New("run: suspension checkpoint unavailable")
+	}
 	final := StatusSuccess
 	if runErr != nil {
 		final = StatusFailed
@@ -496,13 +562,13 @@ func (p *WorkerPool) execute(runID string) {
 	// 这些 failed 非真实执行失败,自动诊断会误触发——白打 LLM + 解密 key,且诊断「被取消的 run」无意义。
 	// (手动诊断仍可在详情页触发;真实失败的 runCtx.Err()==nil 不受影响。)
 	if final == StatusFailed && p.diagnoseHook != nil && runCtx.Err() == nil {
-		p.runDiagnoseHook(runID, readers.add())
+		p.runDiagnoseHook(runCtx, runID, readers.add())
 	}
 
 	// run 落任意终态后触发 best-effort 通知(Story 5.2;已注入钩子时)。绝不阻断 run 终态:
 	// 在独立 goroutine + recover 中调用,钩子失败仅记日志。未配路由的事件由 Router 内部保证不发送。
 	if p.notifyHook != nil {
-		p.runNotifyHook(runID, final, readers.add())
+		p.runNotifyHook(runCtx, runID, final, readers.add())
 	}
 }
 
@@ -511,13 +577,13 @@ func (p *WorkerPool) execute(runID string) {
 //
 // 并发有界(NFR-4):经 diagnoseSem 信号量限流;try-acquire 失败(已达上限)则跳过本次自动诊断
 // 并记日志——best-effort 语义不变,用户仍可在详情页手动触发诊断。
-func (p *WorkerPool) runDiagnoseHook(runID string, onDone ...func()) {
+func (p *WorkerPool) runDiagnoseHook(principalCtx context.Context, runID string, onDone ...func()) {
 	select {
 	case p.diagnoseSem <- struct{}{}:
 		// 取得槽位,继续。
 	default:
 		completed(onDone)
-		log.Printf("[run] run %s: auto-diagnose skipped (并发上限 %d 已满);手动诊断仍可用", runID, maxConcurrentDiagnoses)
+		log.Printf("[run] run %s: auto-diagnose skipped (concurrency limit %d reached); manual diagnosis remains available", runID, maxConcurrentDiagnoses)
 		return
 	}
 	p.wg.Add(1)
@@ -530,7 +596,11 @@ func (p *WorkerPool) runDiagnoseHook(runID string, onDone ...func()) {
 				log.Printf("[run] diagnose hook recovered from panic on run %s: %v", runID, rec)
 			}
 		}()
-		p.diagnoseHook(p.ctx, runID)
+		hookCtx, cancel := context.WithCancel(context.WithoutCancel(principalCtx))
+		defer cancel()
+		stop := context.AfterFunc(p.ctx, cancel)
+		defer stop()
+		p.diagnoseHook(hookCtx, runID)
 	}()
 }
 
@@ -539,13 +609,13 @@ func (p *WorkerPool) runDiagnoseHook(runID string, onDone ...func()) {
 //
 // 通知本身经 Router 已是 best-effort(单渠道失败续发、未配路由不发);此处再套独立 goroutine +
 // recover,确保「构 Payload / 调 RouteEvent」任何环节出错都不冒泡阻断 run 终态(NFR-10)。
-func (p *WorkerPool) runNotifyHook(runID, finalStatus string, onDone ...func()) {
+func (p *WorkerPool) runNotifyHook(principalCtx context.Context, runID, finalStatus string, onDone ...func()) {
 	// 并发有界(NFR-4;P8):try-acquire,满则跳过本次通知(best-effort 语义不变)。
 	select {
 	case p.notifySem <- struct{}{}:
 	default:
 		completed(onDone)
-		log.Printf("[run] run %s: notify skipped (并发上限 %d 已满)", runID, maxConcurrentNotifies)
+		log.Printf("[run] run %s: notification skipped (concurrency limit %d reached)", runID, maxConcurrentNotifies)
 		return
 	}
 	p.wg.Add(1)
@@ -558,7 +628,11 @@ func (p *WorkerPool) runNotifyHook(runID, finalStatus string, onDone ...func()) 
 				log.Printf("[run] notify hook recovered from panic on run %s: %v", runID, rec)
 			}
 		}()
-		p.notifyHook(p.ctx, runID, finalStatus)
+		hookCtx, cancel := context.WithCancel(context.WithoutCancel(principalCtx))
+		defer cancel()
+		stop := context.AfterFunc(p.ctx, cancel)
+		defer stop()
+		p.notifyHook(hookCtx, runID, finalStatus)
 	}()
 }
 
@@ -610,6 +684,39 @@ func (d *dbStepSink) Plan(ctx context.Context, steps []StepDecl) error {
 			}
 		}
 		id := uuid.NewString()
+		// The same run keeps its original step IDs/timestamps across explicit batch
+		// continuation. A terminal step cannot silently become a fresh execution.
+		var oldID, oldStatus, oldName, oldStage string
+		lookup := d.svc.db.QueryRowContext(ctx, `SELECT id,status,name,COALESCE(stage,'') FROM run_steps WHERE run_id=? AND ordinal=?`, d.runID, i).Scan(&oldID, &oldStatus, &oldName, &oldStage)
+		if lookup == nil {
+			if oldName != st.Name || oldStage != st.Stage {
+				return fmt.Errorf("run: continuation step identity changed")
+			}
+			if IsStepTerminal(oldStatus) {
+				if st.SeedStatus != oldStatus {
+					return fmt.Errorf("run: completed continuation step cannot be replayed")
+				}
+			} else if oldStatus != StepPending && oldStatus != StepWaitingAction {
+				return fmt.Errorf("run: continuation step still executing")
+			}
+			id = oldID
+			d.stepIDs[i] = id
+			if !IsStepTerminal(oldStatus) {
+				if _, err := d.svc.db.ExecContext(ctx, `UPDATE run_steps SET status=?,finished_at=NULL WHERE id=?`, status, id); err != nil {
+					return err
+				}
+			}
+			if st.LogicalNodeKey != "" && d.svc.retryRuntime != nil {
+				if err := d.svc.retryRuntime.BindStep(ctx, d.runID, st.LogicalNodeKey, id, i); err != nil {
+					return err
+				}
+			}
+			d.publish(i, status, nil, nil)
+			continue
+		}
+		if !errors.Is(lookup, sql.ErrNoRows) {
+			return lookup
+		}
 		d.stepIDs[i] = id
 		_, err := d.svc.db.ExecContext(ctx,
 			`INSERT INTO run_steps (id, run_id, name, stage, status, ordinal, started_at, finished_at)
@@ -643,7 +750,7 @@ func (d *dbStepSink) StepRunning(ctx context.Context, ordinal int) error {
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	_, err := d.svc.db.ExecContext(ctx,
-		`UPDATE run_steps SET status = ?, started_at = ? WHERE id = ?`,
+		`UPDATE run_steps SET status = ?, started_at = COALESCE(started_at, ?) WHERE id = ?`,
 		StepRunning, nowStr, d.stepIDs[ordinal],
 	)
 	if err != nil {
@@ -658,12 +765,20 @@ func (d *dbStepSink) StepDone(ctx context.Context, ordinal int, status string) e
 		return fmt.Errorf("run: step ordinal out of range: %d", ordinal)
 	}
 	switch status {
-	case StepSuccess, StepFailed, StepSkipped:
+	case StepSuccess, StepFailed, StepSkipped, StepWaitingAction:
 	default:
 		return fmt.Errorf("run: invalid step terminal status: %s", status)
 	}
 	if ordinal < len(d.seeded) && d.seeded[ordinal] {
 		return fmt.Errorf("run: inherited step cannot be executed")
+	}
+	if status == StepWaitingAction {
+		_, err := d.svc.db.ExecContext(context.WithoutCancel(ctx), `UPDATE run_steps SET status=?,finished_at=NULL WHERE id=?`, status, d.stepIDs[ordinal])
+		if err != nil {
+			return err
+		}
+		d.publish(ordinal, status, nil, nil)
+		return nil
 	}
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
@@ -695,9 +810,9 @@ func (d *dbStepSink) SetFailureLog(_ context.Context, logText string) error {
 func (d *dbStepSink) SetSpecSource(_ context.Context, src SpecSource) error {
 	_, err := d.svc.db.ExecContext(context.Background(),
 		`UPDATE pipeline_runs
-		   SET spec_source = ?, spec_source_ref = ?, spec_source_file = ?, spec_source_fallback = ?
+		   SET spec_source = ?, spec_source_ref = ?, spec_source_file = ?, spec_source_fallback = ?, history_version_id = NULLIF(?, '')
 		 WHERE id = ?`,
-		src.Source, src.Ref, src.File, src.Fallback, d.runID)
+		src.Source, src.Ref, src.File, src.Fallback, src.HistoryVersionID, d.runID)
 	if err != nil {
 		return fmt.Errorf("run: set spec source: %w", err)
 	}
@@ -840,4 +955,13 @@ func (d *dbStepSink) publish(ordinal int, status string, started, finished *time
 			FinishedAt: finished,
 		},
 	})
+}
+
+type productReleaseKey struct{}
+
+// IsProductReleaseExecution is set only by the worker from durable server-owned
+// admission identity, never from the browser, MCP, or pipeline parameters.
+func IsProductReleaseExecution(ctx context.Context) bool {
+	on, _ := ctx.Value(productReleaseKey{}).(bool)
+	return on
 }

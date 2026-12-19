@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/huangchengsir/pipewright/internal/store"
 )
 
 // artifacts.go 是「构建产物契约」的领域层(FR-6 / Story 3.4)。
@@ -102,7 +104,7 @@ func (s *service) AddArtifact(ctx context.Context, a Artifact) (*Artifact, error
 	}
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO run_artifacts
-		   (id, run_id, type, name, reference, size_bytes, metadata_json, created_at)
+		   (id, run_id, type, name, `+store.Identifier(store.DialectOf(s.db), "reference")+`, size_bytes, metadata_json, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.RunID, a.Type, a.Name, a.Reference, a.SizeBytes, metaJSON,
 		a.CreatedAt.UTC().Format(time.RFC3339),
@@ -126,9 +128,17 @@ func (s *service) AddArtifact(ctx context.Context, a Artifact) (*Artifact, error
 // 破并列,保证产物先后稳定确定(跨 SQLite/MySQL 一致;MySQL 无 rowid 伪列)。run 不存在不报错
 // (返回空切片);HTTP 层据 run 存在性决定 404(仿 GetLogs 语义)。参数化 SQL。
 func (s *service) listOwnArtifacts(ctx context.Context, runID string) ([]Artifact, error) {
+	predicate, active, authErr := tenancy.DeploymentMetadataPredicate(ctx, s.db, "ar.run_id")
+	if !active {
+		predicate, authErr = tenancy.QueryPredicate(ctx, s.db, "run.read", "ar.run_id")
+	}
+	if authErr != nil {
+		return nil, authErr
+	}
+
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, run_id, type, name, reference, size_bytes, metadata_json, created_at
-		 FROM run_artifacts WHERE run_id = ? ORDER BY created_at ASC, id ASC`, runID)
+		`SELECT id, run_id, type, name, `+store.Identifier(store.DialectOf(s.db), "reference")+`, size_bytes, metadata_json, created_at
+		 FROM run_artifacts ar WHERE run_id = ? AND `+predicate.SQL+` ORDER BY created_at ASC, id ASC`, append([]any{runID}, predicate.Args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("run: load artifacts: %w", err)
 	}

@@ -5,11 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/store"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"sort"
 	"time"
 )
 
 func (s *Service) Plan(ctx context.Context, runID string, targets []string, options ...PlanOptions) (*Plan, error) {
+	if err := tenancy.Check(ctx, s.db, "run.retry", "run", runID); err != nil {
+		return nil, err
+	}
 	var checkErr error
 	ctx, checkErr = s.planCheckContext(ctx, runID)
 	if checkErr != nil {
@@ -102,6 +107,11 @@ func (s *Service) makePlan(ctx context.Context, l lineage, runID string, targets
 	}
 	if l.sourceConflict {
 		block("source_conflict")
+	}
+	if code, e := s.kubernetesBoundary(ctx, l.root); e != nil {
+		return nil, e
+	} else if code != "" {
+		block(code)
 	}
 	var unsafeTargets int
 	if err := s.q(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM run_retry_external_targets WHERE root_id=? AND state IN ('running','outcome_unknown')", l.root).Scan(&unsafeTargets); err != nil {
@@ -214,7 +224,11 @@ func (s *Service) makePlan(ctx context.Context, l lineage, runID string, targets
 		}
 		r := records[k]
 		if r.status == "outcome_unknown" {
-			block("outcome_unknown")
+			original, verified := s.checkedKubernetesForNode(ctx, r.source, n.Key)
+			release, releaseVerified := s.checkedReleaseForNode(ctx, r.source, n.Key)
+			if n.Type != "deploy_kubernetes" || (!verified || !original.Successful()) && (!releaseVerified || !release.Successful()) {
+				block("outcome_unknown")
+			}
 		} else if r.status != "failed" {
 			return nil, ErrInvalid
 		}
@@ -275,7 +289,7 @@ func (s *Service) makePlan(ctx context.Context, l lineage, runID string, targets
 					previousSuccess = err == nil && prior.Status == "success"
 				}
 			}
-			if previousSuccess && (n.Type == "deploy_ssh" || n.Type == "deploy_frontend" || n.Type == "notify" || n.Type == "push_image") {
+			if previousSuccess && (n.Type == "deploy_ssh" || n.Type == "deploy_frontend" || n.Type == "deploy_kubernetes" || n.Type == "notify" || n.Type == "push_image") {
 				p.Warnings = append(p.Warnings, Reason{Code: "side_effect_reexecute", NodeKey: n.Key})
 			}
 		} else if r.status == "success" {
@@ -286,6 +300,8 @@ func (s *Service) makePlan(ctx context.Context, l lineage, runID string, targets
 				code = rebuildReason[n.Key]
 			} else if err != nil || !o.Complete || !o.Reusable {
 				code = "checkpoint_missing"
+			} else if n.Type == "deploy_kubernetes" && !s.kubernetesOutcomeChecked(ctx, o) {
+				code = "kubernetes_reuse_unverified"
 			} else if o.ExecutionMode == "stub" {
 				code = "execution_not_real"
 			} else if o.ExternalOutcome == "unknown" {
@@ -380,6 +396,9 @@ func (s *Service) makePlan(ctx context.Context, l lineage, runID string, targets
 	return p, nil
 }
 func (s *Service) Context(ctx context.Context, runID string) (*Context, error) {
+	if err := tenancy.Check(ctx, s.db, "run.read", "run", runID); err != nil {
+		return nil, err
+	}
 	var out *Context
 	e := configstate.WithReadTxContext(ctx, s.db, func(tx context.Context, _ configstate.DBTX) error {
 		l, e := s.load(tx, runID)
@@ -423,6 +442,10 @@ func (s *Service) Context(ctx context.Context, runID string) (*Context, error) {
 					pn.SourceStepID, pn.SourceOrdinal = id, ordinal
 				}
 			}
+			pn.Kubernetes, e = s.kubernetesReference(tx, l, runID, n, r)
+			if e != nil {
+				return e
+			}
 			out.Nodes = append(out.Nodes, pn)
 		}
 		return nil
@@ -430,6 +453,9 @@ func (s *Service) Context(ctx context.Context, runID string) (*Context, error) {
 	return out, e
 }
 func (s *Service) Attempts(ctx context.Context, runID string, page, size int) (*AttemptPage, error) {
+	if err := tenancy.Check(ctx, s.db, "run.read", "run", runID); err != nil {
+		return nil, err
+	}
 	if page < 1 {
 		page = 1
 	}
@@ -449,10 +475,17 @@ func (s *Service) Attempts(ctx context.Context, runID string, page, size int) (*
 		return nil, e
 	}
 	out := &AttemptPage{Page: page, Items: []Attempt{}}
-	if e := s.q(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM run_retry_attempts WHERE root_id=?", root).Scan(&out.Total); e != nil {
+	predicate, err := tenancy.QueryPredicate(ctx, s.db, "run.read", "a.run_id")
+	if err != nil {
+		return nil, err
+	}
+	scopedArgs := append([]any{root}, predicate.Args...)
+	if e := s.q(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM run_retry_attempts a WHERE a.root_id=? AND ("+predicate.SQL+")", scopedArgs...).Scan(&out.Total); e != nil {
 		return nil, e
 	}
-	rows, e := s.q(ctx).QueryContext(ctx, `SELECT a.run_id,a.parent_id,a.revision,a.execution_kind,COALESCE(r.status,a.status),a.created_at,a.initiator,(EXISTS(SELECT 1 FROM run_retry_dispatch d WHERE d.attempt_id=a.run_id AND d.state='outcome_unknown') OR EXISTS(SELECT 1 FROM run_retry_nodes n WHERE n.attempt_id=a.run_id AND n.status='outcome_unknown') OR EXISTS(SELECT 1 FROM run_retry_external_targets t WHERE t.attempt_id=a.run_id AND t.state IN ('running','outcome_unknown')) OR EXISTS(SELECT 1 FROM run_retry_resources x WHERE x.attempt_id=a.run_id AND x.state<>'drained')) FROM run_retry_attempts a LEFT JOIN pipeline_runs r ON r.id=a.run_id WHERE a.root_id=? ORDER BY a.revision DESC LIMIT ? OFFSET ?`, root, size, (page-1)*size)
+	pageSQL, pageArgs := store.Page(store.DialectOf(s.db), size, (page-1)*size)
+	listArgs := append(scopedArgs, pageArgs...)
+	rows, e := s.q(ctx).QueryContext(ctx, `SELECT a.run_id,a.parent_id,a.revision,a.execution_kind,COALESCE(r.status,a.status),a.created_at,a.initiator,CASE WHEN (EXISTS(SELECT 1 FROM run_retry_dispatch d WHERE d.attempt_id=a.run_id AND d.state='outcome_unknown') OR EXISTS(SELECT 1 FROM run_retry_nodes n WHERE n.attempt_id=a.run_id AND n.status='outcome_unknown') OR EXISTS(SELECT 1 FROM run_retry_external_targets t WHERE t.attempt_id=a.run_id AND t.state IN ('running','outcome_unknown')) OR EXISTS(SELECT 1 FROM run_retry_resources x WHERE x.attempt_id=a.run_id AND x.state<>'drained')) THEN 1 ELSE 0 END FROM run_retry_attempts a LEFT JOIN pipeline_runs r ON r.id=a.run_id WHERE a.root_id=? AND (`+predicate.SQL+`) ORDER BY a.revision DESC `+pageSQL, listArgs...)
 	if e != nil {
 		return nil, e
 	}

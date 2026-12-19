@@ -41,8 +41,11 @@ func NewCloner() *Cloner { return &Cloner{} }
 // CloneResolved records the checked-out HEAD. CommitFull is source evidence;
 // CommitShort is only for existing artifact tags and display.
 type CloneResolved struct {
-	CommitFull  string
-	CommitShort string
+	CommitFull    string
+	CommitShort   string
+	CommitTitle   string
+	CommitAuthor  string
+	MetadataReady bool
 }
 
 // Clone 把 repoURL 在 ref(commit sha 优先,否则分支名;皆空则默认分支)上克隆到 destDir。
@@ -56,8 +59,13 @@ func (c *Cloner) Clone(ctx context.Context, repoURL, username, token, branch, co
 	if repoURL == "" {
 		return nil, ErrCloneFailed
 	}
-	if !c.allowInsecure && !validRepoURL(repoURL) {
-		return nil, ErrRepoBlocked
+	networkURL := repoURL
+	if !c.allowInsecure {
+		var err error
+		networkURL, err = gitauth.ResolveRepoURL(repoURL)
+		if err != nil {
+			return nil, ErrRepoBlocked
+		}
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, cloneTimeout)
@@ -71,7 +79,7 @@ func (c *Cloner) Clone(ctx context.Context, repoURL, username, token, branch, co
 	branch = strings.TrimSpace(branch)
 
 	opts := &gogit.CloneOptions{
-		URL:  repoURL,
+		URL:  networkURL,
 		Auth: auth,
 		Tags: gogit.NoTags,
 	}
@@ -90,7 +98,16 @@ func (c *Cloner) Clone(ctx context.Context, repoURL, username, token, branch, co
 		return nil, ErrCloneFailed
 	}
 
-	resolved := &CloneResolved{}
+	if networkURL != repoURL {
+		cfg, err := repo.Config()
+		if err != nil {
+			return nil, ErrCloneFailed
+		}
+		cfg.Remotes["origin"].URLs = []string{repoURL}
+		if err := repo.SetConfig(cfg); err != nil {
+			return nil, ErrCloneFailed
+		}
+	}
 	if commit != "" {
 		wt, werr := repo.Worktree()
 		if werr != nil {
@@ -101,22 +118,28 @@ func (c *Cloner) Clone(ctx context.Context, repoURL, username, token, branch, co
 			return nil, ErrCloneFailed
 		}
 	}
-	// Read HEAD after checkout rather than trusting the requested commit/ref.
-	// Missing historical/checkout evidence must never be expanded from a short SHA.
-	if head, herr := repo.Head(); herr == nil {
-		resolved.CommitFull = head.Hash().String()
-		resolved.CommitShort = shortSHA(resolved.CommitFull)
-	}
-	return resolved, nil
+	return ResolveRepositoryHead(repo)
 }
 
-// IsRepoURLAllowed 是 validRepoURL 的导出包装(供 repocache 等复用同款 SSRF 收口,不重复实现)。
-func IsRepoURLAllowed(repoURL string) bool { return validRepoURL(repoURL) }
-
-// validRepoURL 对仓库地址做 SSRF 收口(生产路径),复用全平台同款策略:
-// 仅 http/https;拒云元数据/链路本地/回环;私网放行(自托管内网 Git 友好)。
-func validRepoURL(repoURL string) bool {
-	return gitauth.AllowedRepoURL(repoURL)
+// ResolveRepositoryHead reads metadata from the checked-out immutable Git object.
+// Repository-cache checkouts use the same extraction logic.
+func ResolveRepositoryHead(repo *gogit.Repository) (*CloneResolved, error) {
+	head, err := repo.Head()
+	if err != nil {
+		return nil, ErrCloneFailed
+	}
+	commit, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return nil, ErrCloneFailed
+	}
+	title := strings.SplitN(strings.ReplaceAll(commit.Message, "\r\n", "\n"), "\n", 2)[0]
+	sha := head.Hash().String()
+	return &CloneResolved{
+		CommitFull: sha, CommitShort: shortSHA(sha),
+		CommitTitle:   strings.TrimSpace(strings.ReplaceAll(title, "\x00", "")),
+		CommitAuthor:  strings.TrimSpace(strings.ReplaceAll(commit.Author.Name, "\x00", "")),
+		MetadataReady: true,
+	}, nil
 }
 
 // shortSHA 取 commit 的前 7 位(短 sha);不足 7 位原样返回。

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/huangchengsir/pipewright/internal/vault"
 	"net"
 	"net/url"
 	"regexp"
@@ -192,7 +194,7 @@ func (b *Builder) pushImageTarget(ctx context.Context, sink run.StepSink, ordina
 		if b.vault == nil {
 			return "", "", errors.New("registry credential unavailable")
 		}
-		plain, err := b.vault.Reveal(target.credentialID)
+		plain, err := vault.Use(ctx, b.vault, target.credentialID)
 		if err != nil {
 			return "", "", errors.New("registry credential unavailable")
 		}
@@ -452,7 +454,7 @@ func (b *Builder) runPushImageJob(ctx context.Context, r *run.Run, stage pipelin
 			if digest != "" {
 				meta["digest"] = digest
 			}
-			source.ID = ""
+			source.ID = uuid.NewString()
 			source.CreatedAt = time.Time{}
 			source.Reference, source.Metadata = remote, meta
 			if err := rep.EmitArtifact(ctx, source); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"sort"
 	"strconv"
 	"time"
@@ -11,8 +12,11 @@ import (
 
 func (s *Service) requestPlan(ctx context.Context, r runRecord, continuation bool) (Plan, []callRecord, error) {
 	var plan Plan
-	if s.model == nil || s.model.Info() != r.Body.Provider {
+	if r.Body.Provider == (ProviderInfo{}) {
 		return plan, nil, ErrConsent
+	}
+	if _, err := s.resolveProvider(r.Body.Provider); err != nil {
+		return plan, nil, err
 	}
 	messages, err := s.contextMessages(ctx, r.View.SessionID)
 	if err != nil {
@@ -80,6 +84,12 @@ func (s *Service) requestPlan(ctx context.Context, r runRecord, continuation boo
 	if err = ctx.Err(); err != nil {
 		return plan, nil, err
 	}
+	if err = s.authorizeSession(ctx, s.db, r.View.SessionID, "opschat.submit"); err != nil {
+		return plan, nil, err
+	}
+	if err = tenancy.VerifyExecution(ctx); err != nil {
+		return plan, nil, err
+	}
 	modelCtx, stop := context.WithTimeout(ctx, 60*time.Second)
 	defer stop()
 	reply := s.reply(modelCtx, r.View.SessionID, r.View.ID, "assistant", req.MaxResponseBytes)
@@ -89,7 +99,13 @@ func (s *Service) requestPlan(ctx context.Context, r runRecord, continuation boo
 		plan, err = s.model.Plan(modelCtx, req)
 	}
 	if err == nil {
-		err = s.registerSecrets()
+		err = s.authorizeSession(ctx, s.db, r.View.SessionID, "opschat.submit")
+	}
+	if err == nil {
+		err = tenancy.VerifyExecution(ctx)
+	}
+	if err == nil {
+		err = s.registerSecrets(ctx)
 	}
 	var candidates []callRecord
 	if err == nil {
@@ -151,7 +167,7 @@ func (s *Service) publishContinuation(ctx context.Context, r runRecord, plan Pla
 		}
 		text := s.planText(plan)
 		if text != "" {
-			if err = s.append(c, tx, Entry{SessionID: r.View.SessionID, RunID: r.View.ID, Kind: "assistant", Text: text}, true, len(plan.Actions) == 0); err != nil {
+			if err = s.append(c, tx, Entry{SessionID: r.View.SessionID, RunID: r.View.ID, Kind: "assistant", Text: text, Model: current.Body.Provider.Model}, true, len(plan.Actions) == 0); err != nil {
 				return err
 			}
 		}

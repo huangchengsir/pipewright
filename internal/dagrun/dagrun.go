@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/huangchengsir/pipewright/internal/dag"
+	"github.com/huangchengsir/pipewright/internal/kubernetes"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/runretry"
@@ -44,10 +46,12 @@ type SpecLoader interface {
 //   - FromRepo=false:由库内(网页编辑)配置驱动;若是「本想用仓库但回退了」,FallbackReason
 //     记回退原因(disabled|no_file|invalid_yaml|degraded|empty|lookup_failed),否则为空。
 type SpecSource struct {
-	FromRepo       bool
-	Ref            string
-	File           string
-	FallbackReason string
+	HistoryVersionID string
+	Kind             string
+	FromRepo         bool
+	Ref              string
+	File             string
+	FallbackReason   string
 }
 
 // SpecLoaderFunc 把任意「按 projectID 取配置」的库内 loader(如 pipeline.Service.Get,分支无关)
@@ -99,6 +103,9 @@ func StubStageExecutor(ctx context.Context, _ *run.Run, stage pipeline.Stage, re
 		return nil
 	}
 	for _, jb := range stage.Jobs {
+		if jb.Type == pipeline.KubernetesJobType {
+			return runretry.ErrUnavailable
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -116,15 +123,33 @@ func StubStageExecutor(ctx context.Context, _ *run.Run, stage pipeline.Stage, re
 // 决定后置回 running。dagrun 经此 hook 解耦,不直接 import run.Service / approval。
 type GateFunc func(ctx context.Context, r *run.Run, stage pipeline.Stage) (approved bool, err error)
 
+// StagePreparation freezes external write intent after upstream completion and
+// before requesting approval. Close finalizes an unexecuted prepared intent.
+type StagePreparation struct {
+	Context     context.Context
+	RequireGate bool
+	Approve     func(context.Context) error
+	Close       func(context.Context) error
+}
+type StagePrepareFunc func(context.Context, *run.Run, pipeline.Stage) (StagePreparation, error)
+type SuspensionFunc func(context.Context, *run.Run, map[string]string) error
+
+func WithSuspension(f SuspensionFunc) Option { return func(r *Runner) { r.suspend = f } }
+
+func WithStagePreparation(f StagePrepareFunc) Option { return func(r *Runner) { r.prepare = f } }
+
 // ErrGateRejected 表示审批门被人工拒绝(该阶段失败 → 运行终止)。
 var ErrGateRejected = errors.New("dagrun: approval gate rejected")
 
 // Runner 是 DAG 感知的 run.Runner 实现。
 type Runner struct {
-	loader      SpecLoader
-	exec        StageExecutor
-	gate        GateFunc
-	concurrency int
+	loader           SpecLoader
+	exec             StageExecutor
+	gate             GateFunc
+	prepare          StagePrepareFunc
+	suspend          SuspensionFunc
+	concurrency      int
+	gitSourceContext bool
 }
 
 // Option 配置 Runner。
@@ -173,8 +198,8 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 	ex, recovering := runretry.ExecutionFrom(ctx)
 	if recovering {
 		snapshot := ex.Snapshot()
-		cfg = &pipeline.Config{Spec: snapshot.Spec}
-		src = SpecSource{FromRepo: snapshot.Source.Kind == "repo", Ref: snapshot.Source.Ref, File: snapshot.Source.File, FallbackReason: snapshot.Source.Fallback}
+		cfg = &pipeline.Config{Spec: snapshot.Spec, HistoryVersionID: snapshot.Source.HistoryVersionID}
+		src = SpecSource{Kind: snapshot.Source.Kind, FromRepo: snapshot.Source.Kind == "repo", Ref: snapshot.Source.Ref, File: snapshot.Source.File, FallbackReason: snapshot.Source.Fallback}
 		copyRun := *rn
 		copyRun.Trigger.Type, copyRun.Trigger.Branch = snapshot.Trigger.Type, snapshot.Trigger.Branch
 		copyRun.Trigger.Commit, copyRun.Trigger.Params = snapshot.Trigger.Commit, snapshot.Trigger.Params
@@ -189,6 +214,9 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 	}
 	// 配置来源可见性(Slice 2):本次运行由仓库 `.pipewright.yml` 还是库内(网页)配置驱动,
 	// 经 sink 持久化到运行记录,供运行详情如实展示。best-effort:落库失败仅忽略,不阻断运行。
+	if !src.FromRepo && (src.Kind == "" || src.Kind == "stored") {
+		src.HistoryVersionID = cfg.HistoryVersionID
+	}
 	_ = sink.SetSpecSource(ctx, toSinkSpecSource(src))
 	// 矩阵展开(P1):把声明了 Matrix 的阶段在纯调度层展开成笛卡尔积的并行 cell 子阶段,
 	// 并重映射 needs(下游等所有 cell)。无 matrix 阶段时原样返回。展开后阶段集作为后续
@@ -227,6 +255,19 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 
 	// 节点级:拓扑序决定阶段展示序;每个阶段内的 job 按声明序各占一个 step(ordinal 全局连续)。
 	// jobOrdinals[stageID] = 该阶段各 job 的全局 ordinal(jobID→ordinal);stageFirstOrd 供阶段级日志归位。
+	var sourceCompatibility string
+	if r.gitSourceContext {
+		deps := pipeline.StageDependencies(stages)
+		if recovering {
+			deps = ex.Snapshot().Compiled.Dependencies
+		}
+		ctx, sourceCompatibility = prepareGitSource(ctx, rn, stages, deps, recovering)
+	}
+
+	if run.IsProductReleaseExecution(ctx) && (!recovering || !r.gitSourceContext || sourceCompatibility != "") {
+		return run.ErrSourceUnavailable
+	}
+
 	order := graph.TopoOrder()
 	stageByID := make(map[string]pipeline.Stage, len(stages))
 	for _, st := range stages {
@@ -315,12 +356,18 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		return fmt.Errorf("dagrun: plan: %w", err)
 	}
 
+	if sourceCompatibility != "" {
+		_ = lockedSink(func() error {
+			return sink.Log(ctx, "stdout", stageFirstOrd[order[0]], gitSourceCompatibilityPrefix+sourceCompatibility+"; retaining existing DAG execution without automatic Git context")
+		})
+	}
+
 	maxc := r.concurrency
 	if maxc <= 0 {
 		maxc = len(order)
 	}
 
-	result := graph.Schedule(ctx, func(ctx context.Context, stageID string) error {
+	result := graph.Schedule(ctx, func(ctx context.Context, stageID string) (stageErr error) {
 		stage := stageByID[stageID]
 		rep := &stageReporter{sink: tap, mu: &mu, jobOrd: jobOrdinals[stageID], firstOrd: stageFirstOrd[stageID], seeded: seeded}
 		// 条件执行(Story 8-5):when 不满足 → 整阶段所有节点 skipped(非失败),其下游照「未成功」跳过。
@@ -335,8 +382,51 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 			rep.finishRemaining(ctx, run.StepSkipped)
 			return dag.ErrSkip
 		}
+		executorStarted := false
+		if recovering {
+			defer func() {
+				if stageErr != nil && !executorStarted {
+					stageErr = errors.Join(stageErr, recordKubernetesPreparationFailure(context.WithoutCancel(ctx), ex, stage))
+				}
+			}()
+		}
+		var prepared StagePreparation
+		if r.prepare != nil {
+			var prepareErr error
+			prepared, prepareErr = r.prepare(ctx, rn, stage)
+			if prepareErr != nil {
+				phase, reason, typed := kubernetes.ReleasePreparationDetails(prepareErr)
+				line := "stage preparation: phase=prepare reason=preparation_failed"
+				if typed {
+					line = "kubernetes preparation: phase=" + phase + " reason=" + reason
+				}
+				_ = rep.Log(context.WithoutCancel(ctx), "stderr", line)
+				rep.finishRemaining(ctx, run.StepFailed)
+				return prepareErr
+			}
+			if prepared.Context != nil {
+				ctx = prepared.Context
+			}
+			if prepared.Close != nil {
+				defer func() {
+					clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					stageErr = errors.Join(stageErr, prepared.Close(clean))
+				}()
+			}
+			if prepared.RequireGate && (!stage.Gate || r.gate == nil) {
+				rep.finishRemaining(ctx, run.StepFailed)
+				return ErrGateRejected
+			}
+		}
 		// 人工审批门(Story 8-4):进入该阶段前阻塞等待批准。run 状态由 gate 置 waiting_approval。
-		if stage.Gate && r.gate != nil {
+		gateNeeded := stage.Gate && r.gate != nil
+		if recovering {
+			if n, ok := ex.ControlNode(stageID, "gate"); ok && ex.Decision(n).Action == "reuse" && ex.Decision(n).Status == run.StepSuccess {
+				gateNeeded = false
+			}
+		}
+		if gateNeeded {
 			var gateNode runretry.NodeRef
 			if recovering {
 				var ok bool
@@ -371,10 +461,20 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 			}
 			_ = rep.Log(ctx, "stdout", "✅ 审批通过,继续执行")
 		}
+		if prepared.Approve != nil {
+			if err := prepared.Approve(ctx); err != nil {
+				rep.finishRemaining(ctx, run.StepFailed)
+				return err
+			}
+		}
 		// 阶段执行体按节点(job)各自上报 running/done(见 build.NewStageExecutor)。执行器未显式
 		// 标记的节点由 finishRemaining 兜底:阶段成功→success(如 stub/占位节点);阶段失败→failed
 		// (执行器应已把真失败节点标 failed、上游跳过节点标 skipped;剩余未报的归并到失败结果)。
+		executorStarted = true
 		execErr := r.exec(ctx, rn, stage, rep)
+		if errors.Is(execErr, run.ErrSuspended) {
+			return execErr
+		}
 		sweep := run.StepSuccess
 		if execErr != nil {
 			sweep = run.StepFailed
@@ -400,6 +500,19 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		}
 	}
 
+	if result.Counts()[dag.StatusWaitingAction] > 0 {
+		if r.suspend == nil {
+			return errors.New("dagrun: suspension coordinator unavailable")
+		}
+		frontier := map[string]string{}
+		for id, nr := range result {
+			frontier[id] = string(nr.Status)
+		}
+		if err := r.suspend(context.WithoutCancel(ctx), rn, frontier); err != nil {
+			return err
+		}
+		return run.ErrSuspended
+	}
 	// 整体失败判定:仅当有阶段**真失败**(StatusFailed)。条件跳过 / 上游被跳过不令整体失败
 	// (上游若真失败,该失败阶段本身即计入 StatusFailed)。
 	if result.Counts()[dag.StatusFailed] > 0 {
@@ -584,10 +697,13 @@ func (j *jobReporter) JobReporter(string) StageReporter { return j }
 // toSinkSpecSource 把 dagrun.SpecSource 映射为 run.SpecSource(领域层搬运形状,经 sink 落库)。
 // FromRepo → "repo";否则 "stored"(并带回退原因)。
 func toSinkSpecSource(s SpecSource) run.SpecSource {
+	if s.Kind == "release_rollback" {
+		return run.SpecSource{Source: "release_rollback", Ref: s.Ref}
+	}
 	if s.FromRepo {
 		return run.SpecSource{Source: run.SpecSourceRepo, Ref: s.Ref, File: s.File}
 	}
-	return run.SpecSource{Source: run.SpecSourceStored, Fallback: s.FallbackReason}
+	return run.SpecSource{Source: run.SpecSourceStored, Fallback: s.FallbackReason, HistoryVersionID: s.HistoryVersionID}
 }
 
 // summarize 汇总各终态计数(用于失败错误信息,不含敏感内容)。
@@ -608,4 +724,44 @@ func BuildGraph(stages []pipeline.Stage) (*dag.Graph, error) {
 		nodes = append(nodes, dag.Node{ID: st.ID, Needs: needs, AllowFailure: st.AllowFailure})
 	}
 	return dag.New(nodes)
+}
+
+func recordKubernetesPreparationFailure(ctx context.Context, ex runretry.Execution, stage pipeline.Stage) error {
+	if len(stage.Jobs) != 1 || stage.Jobs[0].Type != pipeline.KubernetesJobType {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var result error
+	n, ok := ex.Node(stage.ID, stage.Jobs[0].ID)
+	if !ok {
+		return runretry.ErrUnavailable
+	}
+	if ex.Decision(n).Action == "execute" && ex.Decision(n).Status != "failed" {
+		if e := ex.Begin(ctx, n); e == nil {
+			result = errors.Join(result, ex.Finish(ctx, n, runretry.Outcome{Status: run.StepFailed, ExecutionMode: run.ExecutionReal, ExternalOutcome: "none", ReasonCode: "kubernetes_preparation_failed"}))
+		} else {
+			result = errors.Join(result, e)
+		}
+	}
+	for _, key := range []string{"init", "gate", "jobs_done", "cleanup", "barrier"} {
+		n, ok := ex.ControlNode(stage.ID, key)
+		if !ok {
+			continue
+		}
+		d := ex.Decision(n)
+		if d.Status != "pending" && d.Status != "" {
+			continue
+		}
+		if e := ex.Begin(ctx, n); e != nil {
+			result = errors.Join(result, e)
+			continue
+		}
+		status, external := run.StepFailed, "none"
+		if key == "cleanup" {
+			status, external = run.StepSuccess, "verified"
+		}
+		result = errors.Join(result, ex.Control(ctx, n, runretry.Outcome{Status: status, ExecutionMode: run.ExecutionReal, ExternalOutcome: external, Complete: status == run.StepSuccess, Reusable: status == run.StepSuccess}))
+	}
+	return result
 }

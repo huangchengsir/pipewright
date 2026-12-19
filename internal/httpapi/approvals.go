@@ -36,7 +36,9 @@ type ApprovalNotifier func(ctx context.Context, projectID, projectName, runID, s
 func NewApprovalGate(runs run.Service, coord *approval.Coordinator, store *approval.Store, notifier ApprovalNotifier) dagrun.GateFunc {
 	return func(ctx context.Context, r *run.Run, stage pipeline.Stage) (bool, error) {
 		key := approval.Key(r.ID, stage.ID)
-		_ = store.CreatePending(ctx, r.ID, stage.ID, stage.Name)
+		if err := store.CreatePending(ctx, r.ID, stage.ID, stage.Name); err != nil {
+			return false, err
+		}
 		ch := coord.Wait(key)
 		defer coord.Cancel(key)
 
@@ -74,9 +76,13 @@ func NewApprovalGate(runs run.Service, coord *approval.Coordinator, store *appro
 			_ = runs.ResumeFromApproval(context.Background(), r.ID)
 			return false, fmt.Errorf("approval gate timed out after %s", defaultGateTimeout)
 		}
-		_ = store.Decide(context.Background(), r.ID, stage.ID, status, by)
+		if err := store.Decide(ctx, r.ID, stage.ID, status, by); err != nil {
+			return false, err
+		}
 		// 决定后置回 running,让 worker 在收尾时按 running→终态 落定。
-		_ = runs.ResumeFromApproval(context.Background(), r.ID)
+		if err := runs.ResumeFromApproval(ctx, r.ID); err != nil {
+			return false, err
+		}
 		return approved, nil
 	}
 }
@@ -103,8 +109,15 @@ func makeApprovalDecisionHandler(coord *approval.Coordinator, store *approval.St
 			writeError(w, http.StatusUnprocessableEntity, "missing_stage", "缺少 stageId")
 			return
 		}
-		key := approval.Key(id, stageID)
-		if !coord.Resolve(key, approval.Decision{Approved: approve, Actor: auditActor}) {
+		if store == nil {
+			writeError(w, 503, "internal", "审批门服务未初始化")
+			return
+		}
+		actor, err := store.Resolve(r.Context(), coord, id, stageID, approve, auditActor)
+		if err != nil {
+			if writeAuthorizationError(w, err) {
+				return
+			}
 			writeError(w, http.StatusConflict, "not_waiting", "该运行阶段当前不在等待审批")
 			return
 		}
@@ -113,7 +126,7 @@ func makeApprovalDecisionHandler(coord *approval.Coordinator, store *approval.St
 			action = "run.reject"
 		}
 		recordAudit(r.Context(), rec, audit.Entry{
-			Actor:      auditActor,
+			Actor:      actor,
 			Action:     action,
 			TargetType: "run",
 			TargetID:   id,
@@ -133,6 +146,9 @@ func makeListApprovalsHandler(store *approval.Store) http.HandlerFunc {
 		}
 		recs, err := store.ListForRun(r.Context(), chi.URLParam(r, "id"))
 		if err != nil {
+			if writeAuthorizationError(w, err) {
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "internal", "服务器内部错误")
 			return
 		}

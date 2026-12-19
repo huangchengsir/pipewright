@@ -1,9 +1,11 @@
+import type {AuthorizedRequestScope} from './useAuthorizedRequestScope'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { getCurrentUpdateTask, getUpdateTask, resumeUpdateTask, startUpdateTask, type UpgradeTask } from '../api/version'
+import { getCurrentUpdateTask, getUpdateTask, resumeUpdateTask, startUpdateTask, type UpgradeTask, type ReleaseSource } from '../api/version'
 import { HttpError } from '../api/http'
 
 type OriginalAction = 'start' | 'resume'
 interface Pending {
+ source: ReleaseSource
  requestId: string
  target: string
  taskId?: string
@@ -24,12 +26,15 @@ function requestId(): string {
 function validID(value: unknown): value is string {
  return typeof value === 'string' && opaqueID.test(value)
 }
-export function useSelfUpdate() {
+export function useSelfUpdate(scope?: AuthorizedRequestScope, userId?: string) {
+ const pendingStorageKey=userId ? storageKey+'.'+encodeURIComponent(userId) : storageKey
+ const authorized=()=>!scope||scope.active()
+ const scoped=<T>(work:()=>Promise<T>)=>scope ? scope.run(work) : work()
  const task = ref<UpgradeTask | null>(null)
  const connectionUnknown = ref(false)
  const submitting = ref(false)
- const submissionError = ref<{ status: number } | null>(null)
- const manual = ref<{ command?: string } | null>(null)
+ const submissionError = ref<{ status: number; code?: string } | null>(null)
+ const manual = ref<{ command?: string; reason?: string } | null>(null)
  const pending = ref<Pending | null>(null)
  let timer: ReturnType<typeof setTimeout> | undefined
  let controller: AbortController | undefined
@@ -37,21 +42,21 @@ export function useSelfUpdate() {
  let disposed = false
 
  try {
-  const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
-  if (saved && validID(saved.requestId) && typeof saved.target === 'string' && targetTag.test(saved.target)) {
+  const saved = JSON.parse(sessionStorage.getItem(pendingStorageKey) || 'null')
+  if (saved && validID(saved.requestId) && typeof saved.target === 'string' && targetTag.test(saved.target) && (saved.source === undefined || saved.source === 'github' || saved.source === 'gitee')) {
    const taskId = validID(saved.taskId) ? saved.taskId : undefined
    const resumeId = validID(saved.resumeId) ? saved.resumeId : undefined
    const action = saved.unconfirmedAction === 'start' || saved.unconfirmedAction === 'resume'
     ? saved.unconfirmedAction
     : saved.unconfirmedAction === null ? null : resumeId ? 'resume' : taskId ? null : 'start'
-   pending.value = { requestId: saved.requestId, target: saved.target, taskId, resumeId, unconfirmedAction: action }
+   pending.value = { source: saved.source ?? 'github', requestId: saved.requestId, target: saved.target, taskId, resumeId, unconfirmedAction: action }
   }
  } catch { /* Server-side task state remains authoritative. */ }
 
  function remember() {
   try {
-   if (pending.value) sessionStorage.setItem(storageKey, JSON.stringify(pending.value))
-   else sessionStorage.removeItem(storageKey)
+   if (pending.value) sessionStorage.setItem(pendingStorageKey, JSON.stringify(pending.value))
+   else sessionStorage.removeItem(pendingStorageKey)
   } catch { /* Only opaque action identifiers are stored. */ }
  }
  function stop() {
@@ -78,12 +83,13 @@ export function useSelfUpdate() {
  })
 
  async function read(gen: number): Promise<void> {
+ if(disposed||!authorized())return
   controller = new AbortController()
   try {
    const value = pending.value?.taskId
-    ? await getUpdateTask(pending.value.taskId, { signal: controller.signal })
-    : await getCurrentUpdateTask({ signal: controller.signal })
-   if (disposed || gen !== generation) return
+    ? await scoped(()=>getUpdateTask(pending.value!.taskId!, { ...scope?.requestOptions, signal: controller!.signal }))
+    : await scoped(()=>getCurrentUpdateTask({ ...scope?.requestOptions, signal: controller!.signal }))
+   if (disposed || !authorized() || gen !== generation) return
    task.value = value
    const saved = pending.value
    if (value && saved?.requestId === value.requestId) {
@@ -101,17 +107,18 @@ export function useSelfUpdate() {
    }
    connectionUnknown.value = !!pending.value && (!value || value.requestId !== pending.value.requestId || !!pending.value.unconfirmedAction)
   } catch {
-   if (!disposed && gen === generation) connectionUnknown.value = true
+   if (!disposed && authorized() && gen === generation) connectionUnknown.value = true
   } finally {
-   if (!disposed && gen === generation && (active.value || connectionUnknown.value)) timer = setTimeout(() => void read(gen), 1500)
+   if (!disposed && authorized() && gen === generation && (active.value || connectionUnknown.value)) timer = setTimeout(() => void read(gen), 1500)
   }
  }
  async function recheck(): Promise<void> {
+ if(disposed||!authorized())return
   stop()
   await read(generation)
  }
  function submissionFailed(error: unknown) {
-  submissionError.value = { status: error instanceof HttpError ? error.status : 0 }
+  submissionError.value = { status: error instanceof HttpError ? error.status : 0, code: error instanceof HttpError ? error.apiError?.code : undefined }
   if (error instanceof HttpError && (error.status === 400 || error.status === 409)) {
    pending.value = null
    remember()
@@ -119,13 +126,14 @@ export function useSelfUpdate() {
   } else connectionUnknown.value = true
  }
  function writerSettled(gen: number) {
-  if (disposed) return
+  if (disposed||!authorized()) return
   // Recheck replaces query generations, not this instance's only write. Its
   // stale response cannot replace a new query, but settling must release busy.
   submitting.value = false
   if (gen === generation) void read(gen)
  }
- async function start(target: string): Promise<void> {
+ async function start(target: string, source: ReleaseSource = 'github'): Promise<void> {
+ if(disposed||!authorized())return
   if (submitting.value) return
   if (pending.value?.unconfirmedAction === 'resume') {
    await recoverOriginal()
@@ -136,15 +144,16 @@ export function useSelfUpdate() {
   submitting.value = true
   manual.value = null
   submissionError.value = null
-  if (!pending.value) pending.value = { requestId: requestId(), target }
+  if (!pending.value) pending.value = { requestId: requestId(), target, source }
   pending.value.unconfirmedAction = 'start'
   // Persist before dispatch: refresh/unmount can happen before any catch runs.
   remember()
   try {
-   const result = await startUpdateTask({ requestId: pending.value.requestId, target: pending.value.target })
-   if (disposed || gen !== generation) return
+   const input={requestId:pending.value.requestId,target:pending.value.target,source:pending.value.source}
+   const result=await scoped(()=>scope ? startUpdateTask(input,scope.requestOptions) : startUpdateTask(input))
+   if (disposed || !authorized() || gen !== generation) return
    if (result.status === 'manual') {
-    manual.value = { command: result.command }
+    manual.value = { command: result.command, reason: result.reason }
     pending.value = null
     remember()
     return
@@ -156,10 +165,11 @@ export function useSelfUpdate() {
    connectionUnknown.value = false
    remember()
   } catch (error) {
-   if (!disposed && gen === generation) submissionFailed(error)
+   if (!disposed && authorized() && gen === generation) submissionFailed(error)
   } finally { writerSettled(gen) }
  }
  async function submitContinuation(saved: Pending): Promise<void> {
+ if(disposed||!authorized())return
   const taskId = saved.taskId
   const resumeId = saved.resumeId
   if (!taskId || !resumeId || submitting.value) return
@@ -170,8 +180,8 @@ export function useSelfUpdate() {
   saved.unconfirmedAction = 'resume'
   remember()
   try {
-   const result = await resumeUpdateTask(taskId, resumeId)
-   if (disposed || gen !== generation) return
+   const result=await scoped(()=>scope ? resumeUpdateTask(taskId,resumeId,scope.requestOptions) : resumeUpdateTask(taskId,resumeId))
+   if (disposed || !authorized() || gen !== generation) return
    if (!result?.id) throw new Error('Missing continuation task')
    task.value = result
    saved.unconfirmedAction = null
@@ -179,20 +189,22 @@ export function useSelfUpdate() {
    connectionUnknown.value = false
    remember()
   } catch (error) {
-   if (!disposed && gen === generation) submissionFailed(error)
+   if (!disposed && authorized() && gen === generation) submissionFailed(error)
   } finally { writerSettled(gen) }
  }
  async function resume(): Promise<void> {
+ if(disposed||!authorized())return
   const value = task.value
   if (!value || submitting.value || !resumable.includes(value.state)) return
   if (pending.value?.unconfirmedAction) {
    await recoverOriginal()
    return
   }
-  pending.value = { requestId: value.requestId, target: value.target, taskId: value.id, resumeId: requestId(), unconfirmedAction: 'resume' }
+  pending.value = { source: value.source ?? 'github', requestId: value.requestId, target: value.target, taskId: value.id, resumeId: requestId(), unconfirmedAction: 'resume' }
   await submitContinuation(pending.value)
  }
  async function recoverOriginal(): Promise<void> {
+ if(disposed||!authorized())return
   if (submitting.value || !canRecoverOriginal.value) return
   const saved = pending.value
   if (saved?.unconfirmedAction === 'resume') {
@@ -202,7 +214,7 @@ export function useSelfUpdate() {
   } else {
    const value = task.value
    if (!value || value.state !== 'accepted') return
-   pending.value = { requestId: value.requestId, target: value.target, taskId: value.id, unconfirmedAction: 'start' }
+   pending.value = { source: value.source ?? 'github', requestId: value.requestId, target: value.target, taskId: value.id, unconfirmedAction: 'start' }
    await start(value.target)
   }
  }

@@ -97,6 +97,9 @@ func (s *Service) fresh(ctx context.Context, tokenID string, g guard) error {
 	if e != nil {
 		return ErrForbidden
 	}
+	if e = s.currentToken(ctx, s.db, t); e != nil {
+		return ErrForbidden
+	}
 	if g.authz != nil && *g.authz >= 0 && t.AuthzRevision != *g.authz {
 		return ErrForbidden
 	}
@@ -174,6 +177,8 @@ func sectionFor(op string) string {
 		return "step_limits"
 	case "build.set":
 		return "build"
+	case "kubernetes.add", "kubernetes.update":
+		return "kubernetes"
 	}
 	return ""
 }
@@ -197,6 +202,12 @@ func allowed(t *auth.MCPToken, pid, cap, section, op string) bool {
 func authorize(t *auth.MCPToken, pid, cap string, ops []Operation) error {
 	for _, o := range ops {
 		sec := sectionFor(o.Type)
+		if sec == "kubernetes" {
+			if t == nil || !t.AllowsConfigNode(pid, "config.read", o.Type, o.StageID, o.JobID) || !t.AllowsConfigNode(pid, "config.propose", o.Type, o.StageID, o.JobID) || (cap == "apply" && !t.AllowsConfigNode(pid, "config.apply", o.Type, o.StageID, o.JobID)) {
+				return ErrForbidden
+			}
+			continue
+		}
 		if sec == "" || !allowed(t, pid, "read", sec, o.Type) || !allowed(t, pid, "propose", sec, o.Type) || (cap == "apply" && !allowed(t, pid, "apply", sec, o.Type)) {
 			return ErrForbidden
 		}
@@ -213,6 +224,9 @@ func (s *Service) locks(ctx context.Context, q configstate.DBTX, tokenID string,
 	}
 	t, e := auth.LoadMCPToken(ctx, q, s.db, tokenID, true)
 	if e != nil {
+		return nil, ErrForbidden
+	}
+	if e = s.currentToken(ctx, q, t); e != nil {
 		return nil, ErrForbidden
 	}
 	if g.authz != nil && *g.authz < 0 {
@@ -239,6 +253,7 @@ func (s *Service) audit(ctx context.Context, q configstate.DBTX, actor, action, 
 }
 
 type document struct {
+	ctx                                             context.Context
 	projectID, name, branch, credential             string
 	pac                                             bool
 	rev                                             int64
@@ -252,7 +267,10 @@ type document struct {
 }
 
 func (s *Service) load(ctx context.Context, q configstate.DBTX, pid string) (*document, error) {
-	d := &document{projectID: pid, runner: s.opts.Runtime.RunnerMode, executor: s.opts.Runtime.ExecutorKind, source: "stored", applicability: "supported"}
+	if err := s.configurationRead(ctx, q, pid, "project"); err != nil {
+		return nil, err
+	}
+	d := &document{ctx: configstate.WithTxContext(ctx, s.db, q), projectID: pid, runner: s.opts.Runtime.RunnerMode, executor: s.opts.Runtime.ExecutorKind, source: "stored", applicability: "supported"}
 	var n int64
 	var pac int
 	e := q.QueryRowContext(ctx, `SELECT `+s.byteLength("name")+`+`+s.byteLength("default_branch")+`+`+s.byteLength("credential_id")+` FROM projects WHERE id=?`, pid).Scan(&n)
@@ -417,10 +435,7 @@ func boundedSpec(p pipeline.Spec) error {
 
 // Column names come only from fixed source-code literals, never request input.
 func (s *Service) byteLength(column string) string {
-	if store.DialectOf(s.db) == store.MySQL {
-		return "COALESCE(OCTET_LENGTH(" + column + "),0)"
-	}
-	return "COALESCE(LENGTH(CAST(" + column + " AS BLOB)),0)"
+	return "COALESCE(" + store.ByteLength(store.DialectOf(s.db), column) + ",0)"
 }
 
 func (s *Service) Capabilities(ctx context.Context, tokenID string) (map[string]any, error) {
@@ -428,7 +443,7 @@ func (s *Service) Capabilities(ctx context.Context, tokenID string) (map[string]
 	if e != nil {
 		return nil, ErrForbidden
 	}
-	return map[string]any{"configGrants": t.ConfigGrants, "authzRevision": t.AuthzRevision, "sections": Sections, "operations": OperationTypes, "maxOperations": 32, "maxDiffItems": 32, "maxPatchBytes": 16384, "applyEnabled": s.opts.ApplyEnabled, "validatorVersion": ValidatorVersion}, nil
+	return map[string]any{"configGrants": t.ConfigGrants, "authzRevision": t.AuthzRevision, "sections": Sections, "operations": OperationTypes, "maxOperations": 32, "maxDiffItems": 32, "maxPatchBytes": 16384, "maxHTTPBodyBytes": 65536, "maxToolArgumentsBytes": 16384, "kubernetes": map[string]any{"modes": []string{"image", "manifest", "helm", "progressive"}, "sourceKinds": []string{"inline", "git", "artifact"}, "yamlVariables": true, "privatePayloads": true, "humanReviewRequired": true, "stageScopedAdd": true, "jobScopedUpdate": true, "clusterCredentialsExposed": false, "maxInlinePatchBytes": 16384, "daemonSetProof": daemonSetProofOptions()}, "applyEnabled": s.opts.ApplyEnabled, "validatorVersion": ValidatorVersion}, nil
 }
 func pageSize(n int) (int, error) {
 	if n == 0 {

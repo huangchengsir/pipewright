@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import AppSelect from './AppSelect.vue'
 
 let wrapper: VueWrapper | undefined
@@ -11,6 +12,55 @@ afterEach(() => {
 })
 
 describe('AppSelect portal menu', () => {
+  it('associates the focused combobox with each enabled option and clears it on Escape', async () => {
+    wrapper = mount(AppSelect, {
+      attachTo: document.body,
+      props: {
+        modelValue: 'one',
+        options: [
+          { value: 'one', label: 'One' },
+          { value: 'two', label: 'Two', disabled: true },
+          { value: 'three', label: 'Three' },
+        ],
+      },
+    })
+    const trigger = wrapper.get('.app-select__trigger')
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    const list = wrapper.get('[role="listbox"]')
+    const options = list.findAll('[role="option"]')
+    expect(trigger.attributes('aria-controls')).toBe(list.attributes('id'))
+    expect(trigger.attributes('aria-activedescendant')).toBe(options[0].attributes('id'))
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    expect(trigger.attributes('aria-activedescendant')).toBe(options[2].attributes('id'))
+    await trigger.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger.element)
+    expect(trigger.attributes('aria-activedescendant')).toBeUndefined()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('keeps a portal in its native dialog and tracks nested scrolling', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.open = true
+    document.body.appendChild(dialog)
+    let top = 80
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({x:20,y:top,top,bottom:top+38,left:20,right:200,width:180,height:38,toJSON:()=>({})}))
+    wrapper = mount(AppSelect, {attachTo: dialog,props:{modelValue:'',portal:true,options:[{value:'a',label:'A'}]}})
+    try {
+      const trigger=wrapper.get('.app-select__trigger')
+      await trigger.trigger('click')
+      const menu=dialog.querySelector('[role=listbox]') as HTMLElement
+      expect(menu).not.toBeNull()
+      expect(menu.parentElement).toBe(dialog)
+      expect(menu.style.top).toBe('124px')
+      top=30
+      dialog.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(menu.style.top).toBe('74px')
+      await trigger.trigger('keydown',{key:'Escape'})
+      expect(dialog.querySelector('[role=listbox]')).toBeNull()
+      expect(trigger.attributes('aria-expanded')).toBe('false')
+    } finally {wrapper.unmount();wrapper=undefined;dialog.remove()}
+  })
   it('clamps refreshed options and blocks choices while disabled', async () => {
     wrapper = mount(AppSelect, {
       props: {
@@ -100,6 +150,8 @@ describe('AppSelect portal menu', () => {
     })
     await wrapper.get('.app-select__trigger').trigger('click')
     await wrapper.get('input').setValue('beta:1')
+    const visibleOption = wrapper.get('[role="option"]')
+    expect(wrapper.get('input').attributes('aria-activedescendant')).toBe(visibleOption.attributes('id'))
     expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
     await wrapper.get('input').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([
@@ -146,4 +198,21 @@ describe('AppSelect portal menu', () => {
     await wrapper.vm.$nextTick()
     expect(document.body.querySelector('.app-select__menu--portal')).toBeNull()
   })
+  it('skips unavailable options by keyboard and refuses their pointer selection', async () => {
+    wrapper = mount(AppSelect, { props: { modelValue: 'github', options: [
+      { value: 'github', label: 'GitHub' }, { value: 'gitee', label: 'Gitee', disabled: true }, { value: 'other', label: 'Other' },
+    ] } })
+    const trigger = wrapper.get('.app-select__trigger'); await trigger.trigger('click')
+    expect(wrapper.findAll('[role="option"]')[1].attributes('aria-disabled')).toBe('true')
+    await wrapper.findAll('[role="option"]')[1].trigger('click'); expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await trigger.trigger('keydown', { key: 'ArrowDown' }); await trigger.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['other'])
+  })
+  it('does not choose anything when all options are unavailable and closes on Tab', async () => {
+    wrapper = mount(AppSelect, { props: { modelValue: '', options: [{ value: 'gitee', label: 'Gitee', disabled: true }] } })
+    const trigger = wrapper.get('.app-select__trigger'); await trigger.trigger('click'); await trigger.trigger('keydown', { key: 'ArrowUp' }); await trigger.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await trigger.trigger('keydown', { key: 'Tab' }); expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
+  })
+
 })

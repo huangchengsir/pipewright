@@ -9,7 +9,7 @@
  * Post-2.2 stories only fill job.config, never change the outer shape.
  */
 
-import { http } from './http'
+import { http, type HttpOptions } from './http'
 import { configWriteOptions } from './configRevision'
 
 // ─── Domain types (frozen DTO shape) ─────────────────────────────────────────
@@ -125,18 +125,18 @@ export interface SavePipelineInput {
 
 // ─── API functions ────────────────────────────────────────────────────────────
 
-export async function getPipeline(projectId: string): Promise<PipelineDTO> {
-  return http.get<PipelineDTO>(`/api/projects/${projectId}/pipeline`)
+export async function getPipeline(projectId: string, options?: HttpOptions): Promise<PipelineDTO> {
+  return http.get<PipelineDTO>(`/api/projects/${projectId}/pipeline`, options)
 }
 
 export async function savePipeline(
   projectId: string,
   input: SavePipelineInput,
   expectedRevision?: string,
+  options?: HttpOptions,
 ): Promise<PipelineDTO> {
-  return expectedRevision
-    ? http.put<PipelineDTO>(`/api/projects/${projectId}/pipeline`, input, configWriteOptions(expectedRevision))
-    : http.put<PipelineDTO>(`/api/projects/${projectId}/pipeline`, input)
+  const requestOptions=configWriteOptions(expectedRevision,options)
+  return requestOptions ? http.put<PipelineDTO>(`/api/projects/${projectId}/pipeline`,input,requestOptions) : http.put<PipelineDTO>(`/api/projects/${projectId}/pipeline`,input)
 }
 
 // ─── Pipeline-as-code import / preview (FR-8-12) ──────────────────────────────
@@ -155,7 +155,58 @@ export async function importPipeline(
   yaml: string,
   save = false,
   expectedRevision?: string,
+  options?: HttpOptions,
 ): Promise<PipelineDTO> {
-  if (save && expectedRevision) return http.post<PipelineDTO>(`/api/projects/${projectId}/pipeline/import`, { yaml, save }, configWriteOptions(expectedRevision))
+  const requestOptions=configWriteOptions(save ? expectedRevision : undefined,options)
+  if (requestOptions) return http.post<PipelineDTO>(`/api/projects/${projectId}/pipeline/import`, { yaml, save }, requestOptions)
   return http.post<PipelineDTO>(`/api/projects/${projectId}/pipeline/import`, { yaml, save })
+}
+
+export interface PipelineHistoryVersion {
+  id: string
+  sequence: number
+  current?: boolean
+  previousId?: string
+  previousSequence?: number
+  createdAt: string
+  actor: string
+  source: 'baseline' | 'canvas' | 'yaml_import' | 'template' | 'ai' | 'mcp'
+  changeCount: number
+}
+
+export interface PipelineHistoryChange {
+  kind: 'stage' | 'job'
+  id: string
+  name: string
+  action: 'added' | 'removed' | 'changed' | 'moved' | 'renamed'
+  fields?: string[]
+  details?: Array<{ field: string; before?: string; after?: string }>
+}
+
+export interface PipelineHistoryDetail extends PipelineHistoryVersion {
+  changes: PipelineHistoryChange[]
+  draftAvailable: boolean
+}
+
+interface PipelineHistoryPage {
+  versions: PipelineHistoryVersion[]
+  nextBefore?: number
+}
+
+function pipelineHistoryPath(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/pipeline/history`
+}
+
+export function listPipelineHistory(projectId: string, before?: number, options?: HttpOptions): Promise<PipelineHistoryPage> {
+  const query = new URLSearchParams({ limit: '20' })
+  if (before !== undefined) query.set('before', String(before))
+  return http.get<PipelineHistoryPage>(`${pipelineHistoryPath(projectId)}?${query}`, options)
+}
+
+export function getPipelineHistoryVersion(projectId: string, versionId: string, options?: HttpOptions): Promise<PipelineHistoryDetail> {
+  return http.get<PipelineHistoryDetail>(`${pipelineHistoryPath(projectId)}/${encodeURIComponent(versionId)}`, options)
+}
+
+export function loadPipelineHistoryDraft(projectId: string, versionId: string, options?: HttpOptions): Promise<PipelineDTO> {
+  return http.post<PipelineDTO>(`${pipelineHistoryPath(projectId)}/${encodeURIComponent(versionId)}/draft`, undefined, options)
 }

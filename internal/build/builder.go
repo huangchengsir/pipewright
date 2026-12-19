@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/huangchengsir/pipewright/internal/artifactstore"
 	"github.com/huangchengsir/pipewright/internal/deploy"
+	"github.com/huangchengsir/pipewright/internal/kubernetes"
 	"github.com/huangchengsir/pipewright/internal/mask"
 	"github.com/huangchengsir/pipewright/internal/notify"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
@@ -47,11 +49,15 @@ const localTagPrefix = "pipewright"
 //
 // 真实日志/产物/失败日志全经传入的 run.StepSink 喂出,复用既有持久化/SSE/脱敏管道(3-1 地基)。
 type Builder struct {
-	projects project.Service
-	settings pipeline.SettingsService
-	vault    vault.Vault
-	driver   Driver
-	cloner   repoCloner
+	kubernetes           *kubernetes.Service
+	kubernetesController *kubernetes.Controller
+	kubernetesReleases   *kubernetes.ReleaseController
+	kubernetesOwner      string
+	projects             project.Service
+	settings             pipeline.SettingsService
+	vault                vault.Vault
+	driver               Driver
+	cloner               repoCloner
 	// artStore 是制品库(Story 8-16):非 nil 时构建后把 jar/dist 真字节归档,产物 reference 改存句柄;
 	// nil 则保持旧行为(reference=文件名占位)。由 main 注入(WithArtifactStore)。
 	artStore *artifactstore.Store
@@ -59,7 +65,8 @@ type Builder struct {
 	disableImageGC bool
 	// recordCommit 在克隆解析出实际 commit 后回写到 run(触发未指定 commit 时补真实值)。
 	// nil 则不回写(向后兼容)。由 main 注入(WithCommitRecorder),解耦 build 对 run.Service 的直依赖。
-	recordCommit func(ctx context.Context, runID, commit string)
+	recordCommit     func(ctx context.Context, runID, commit string)
+	bindSourceCommit func(ctx context.Context, runID, commit string) error
 	// deployer/notifier:dag 里 deploy_ssh / notify 节点真实化所需(main 注入 deploy.Service / notify.Service)。
 	// nil → 该类节点退化为占位日志(向后兼容;非-dag Builder.Run 路径不用)。
 	deployer deploy.Service
@@ -121,6 +128,11 @@ func WithArtifactStore(s *artifactstore.Store) BuilderOption {
 // WithImageGC 开关「构建后清悬空镜像」(Story 8-17);默认开。传 false 关闭(如宿主另有镜像 GC 策略)。
 func WithImageGC(enabled bool) BuilderOption {
 	return func(b *Builder) { b.disableImageGC = !enabled }
+}
+
+// WithSourceCommitBinder persists a confirmed source commit and rejects conflicts.
+func WithSourceCommitBinder(fn func(context.Context, string, string) error) BuilderOption {
+	return func(b *Builder) { b.bindSourceCommit = fn }
 }
 
 // WithCommitRecorder records the full checked-out commit (run.Service.SetCommit).
@@ -192,6 +204,9 @@ func (b *Builder) DriverBinary() string {
 // Run 实现 run.Runner:拉取源码 → 构建 →(image 且配仓库时)推送。
 // 任一步骤命令非零退出 → 该步 failed + SetFailureLog + 返回 ErrBuildFailed;ctx 取消 → run.ErrCanceled。
 func (b *Builder) Run(ctx context.Context, r *run.Run, sink run.StepSink) error {
+	if err := tenancy.VerifyExecution(ctx); err != nil {
+		return err
+	}
 	// 解析项目 + 构建配置(经注入服务;缺失即诚实失败,不假装)。
 	proj, settings, perr := b.resolve(ctx, r)
 	if perr != nil {
@@ -561,7 +576,7 @@ func (b *Builder) resolveBuildVars(ctx context.Context, vars []pipeline.BuildVar
 			if v.CredentialID == "" || b.vault == nil {
 				continue
 			}
-			pt, err := b.vault.Reveal(v.CredentialID)
+			pt, err := vault.Use(ctx, b.vault, v.CredentialID)
 			if err != nil || pt == "" {
 				continue
 			}
@@ -599,16 +614,34 @@ func (b *Builder) cloneWithGitAuth(ctx context.Context, proj *project.Project, r
 	}
 	defer release()
 	commit := r.Trigger.Commit
+	source, active := run.SourceFromContext(ctx)
+	resolving, _ := ctx.Value(sourceResolveKey{}).(bool)
+	if active {
+		if source.CommitSHA == "" && !resolving {
+			return nil, run.ErrSourceUnavailable
+		}
+		if source.CommitSHA != "" {
+			commit = source.CommitSHA
+		}
+	}
 	ex, hasExecution := runretry.ExecutionFrom(ctx)
 	if hasExecution && ex.Snapshot().CommitSHA != "" {
 		commit = ex.Snapshot().CommitSHA
 	}
 	resolved, err := b.cloner.Clone(ctx, proj.RepoURL, auth.Username, auth.Token, r.Trigger.Branch, commit, destination)
+	if err == nil && active && source.CommitSHA != "" && (resolved == nil || !strings.EqualFold(resolved.CommitFull, source.CommitSHA)) {
+		return nil, run.ErrSourceUnavailable
+	}
 	if err == nil && hasExecution {
 		if resolved == nil || resolved.CommitFull == "" {
 			return nil, runretry.ErrUnavailable
 		}
 		if err := ex.BindCommit(ctx, resolved.CommitFull); err != nil {
+			return nil, err
+		}
+	}
+	if err == nil && active && !resolving {
+		if err := bindCheckoutSource(ctx, source.RefName, proj.RepoURL, resolved); err != nil {
 			return nil, err
 		}
 	}
@@ -903,4 +936,10 @@ func dirSize(root string) int64 {
 		return nil
 	})
 	return total
+}
+
+// WithKubernetes injects the isolated domain protocol. Missing wiring fails
+// closed; a Kubernetes node is never dispatched through the script/SSH adapter.
+func WithKubernetes(s *kubernetes.Service, c *kubernetes.Controller, owner string) BuilderOption {
+	return func(b *Builder) { b.kubernetes = s; b.kubernetesController = c; b.kubernetesOwner = owner }
 }

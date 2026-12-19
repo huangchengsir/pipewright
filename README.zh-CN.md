@@ -10,6 +10,8 @@
 [![CI](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml/badge.svg)](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[项目官网](https://huangchengsir.github.io/pipewright/) · [快速开始](https://huangchengsir.github.io/pipewright/docs/#quickstart)
+
 [English](README.md) | 简体中文
 
 </div>
@@ -69,7 +71,7 @@
 - **🤖 AI 辅助(可选,完全可降级)** —— 自带 Claude / OpenAI / Ollama 端点(apiKey 密文入保险库)。构建/部署失败自动根因诊断 + 👍/👎 反馈飞轮与准确率统计 · 仓库分析 → 生成流水线草案 · 成功/失败提交差异 · 脚本风险标注 · 运维终端的自然语言→shell 助手与容器诊断。核心 CI/CD 路径完全不依赖它(NFR-10)。
 - **📈 度量** —— DORA 四指标(部署频率/变更前置时长/变更失败率/平均恢复时长)开箱即用,并给 Elite/High/Medium/Low 绩效分档。
 - **🧹 数据与平台** —— 运行数据保留清理器(默认关;绝不动在跑的运行)· SQLite(纯 Go)或 MySQL · 8 种界面语言(简中 / 繁中 / 英 / 日 / 韩 / 德 / 法 / 西),API 错误信息亦服务端本地化。
-- **🔄 检查 + 一键自更新** —— 设置→系统 一键查 GitHub 最新发布并语义比对;二进制部署可页面**一键自动更新**(下载 + 校验和核验 + 原子替换 + 自重启),Docker 部署给出精确升级命令。
+- **🔄 检查 + 一键自更新** —— 设置→系统 手动选择 GitHub 或已配置的 Gitee 来源，查询最新发布并语义比对;二进制部署可页面**一键自动更新**(下载 + 校验和核验 + 原子替换 + 自重启),Docker 部署给出精确升级命令。
 
 > 安全不可妥协:凭据仅以密文存储、命令 array 化防注入、出网 SSRF 收口、日志脱敏。
 
@@ -81,7 +83,7 @@
 
 ### ① 一键脚本(Linux / macOS)
 
-从 GitHub Release 下载对应平台的静态二进制装到 `/usr/local/bin`(含校验和核验 + Docker 检测):
+默认从 GitHub Release 下载对应平台的静态二进制装到 `/usr/local/bin`（含校验和核验 + Docker 检测）。`SOURCE=gitee` 显式选择已配置的官方镜像，不静默跨源回退：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/huangchengsir/pipewright/master/install.sh | sh
@@ -109,6 +111,16 @@ SETUP_SERVICE=1 PIPEWRIGHT_DB_DRIVER=mysql \
   sh -c "$(curl -fsSL https://raw.githubusercontent.com/huangchengsir/pipewright/master/install.sh)"
 ```
 
+**Gitee 二进制来源（按需配置）：**先从项目可信来源或已核验的代码镜像取得同一份 `install.sh`。Gitee 安装额外需要 Python 3.9+，用于严格核验版本和 JSON 完成标记；GitHub 路径保留原有依赖。
+
+```sh
+# 替换为维护者已经准备好的公开镜像仓库，不填第三方下载 URL。
+SOURCE=gitee PIPEWRIGHT_GITEE_RELEASE_REPO=owner/pipewright VERSION=vX.Y.Z \
+  sh ./install.sh
+```
+
+镜像必须完整提供六个平台的原始安装包、`checksums.txt` 以及最后上传的 `pipewright-release.json` 完成标记。镜像缺失或同步不完整时安装失败，旧程序保持。安装器不创建仓库、不获取凭据、不查询地域，也不自动切换来源。新建 systemd 服务时会保存镜像仓库和初始来源；已有环境文件不覆盖。
+
 > Windows 用户:到 [Releases](https://github.com/huangchengsir/pipewright/releases) 下载 `.zip`。
 
 ### ② docker compose(推荐自托管)
@@ -131,6 +143,14 @@ docker run -d -p 8080:8080 -v pipewright-data:/data \
   ghcr.io/huangchengsir/pipewright:latest
 ```
 
+### 进程日志语言
+
+Pipewright 自身的启动和后台工作日志默认使用英文，中文 locale 使用简体中文。语言在进程启动时确定一次，修改环境后需重启。网页和 API 的请求语言独立处理，原有八语支持保持。
+
+消息 locale 按首个非空的 `LC_ALL`、`LC_MESSAGES`、`LANG` 选择。未设置、`C`、`POSIX` 或 `C.<encoding>`（包括 `C.UTF-8`）使用英文并忽略 `LANGUAGE`。其他有效 locale 可通过 `LANGUAGE` 设置以冒号分隔的 `en`/`zh` 偏好列表，例如 `LANG=en_US.UTF-8 LANGUAGE=zh_CN:en`；未支持或非法偏好回退英文。中文地区、编码和 modifier 后缀均选择现有简体中文消息，输出仍为 UTF-8。
+
+本规则仅翻译 Pipewright 自有进程消息模板；诊断参数、底层错误、流水线脚本及 Git/SSH/Docker 输出保留原文。进程消息中的控制字符会转义，避免参数伪造另一条日志。
+
 ### 从源码构建
 
 ```bash
@@ -140,10 +160,26 @@ make build          # 前端构建 → go:embed → 单个静态二进制 ./pipe
 
 ### 更新
 
-打开 **设置 → 系统**,点「检查更新」查最新发布;有新版时:
+打开 **设置 → 系统**，手动选择来源后点「检查更新」。默认 GitHub；实例配置 `PIPEWRIGHT_GITEE_RELEASE_REPO=owner/repository` 后才能选择维护者的公开 Gitee 镜像。保存来源不会让未同步完整的镜像变为可用。新选择用于后续检查和任务；Gitee 会完整分页读取发行版，按语义版本选择最高正式版，补传旧版本不会导致推荐版本倒退。分页未读完或最高正式版不完整时直接失败，不静默退选旧版本。已中断的任务重启后仍绑定原来源、仓库、版本和 SHA256。有新版时：
 
 - **二进制部署**:点「立即更新」即自动下载新版 + 校验和核验 + 替换 + 重启(需对二进制文件有写权限;装在 `$HOME/.local/bin` 免 sudo,或用 `SETUP_SERVICE=1` 装的 root systemd 服务亦满足)。
 - **Docker 部署**:容器不替换自身镜像,按提示在宿主执行 `docker compose pull && docker compose up -d`(数据卷保留)。
+
+### 维护官方 Gitee 发布镜像
+
+这是可选的维护者流程，GitHub 安装无需配置：
+
+1. 准备公开 Gitee 仓库。脚本在临时裸仓库中只取选定的已正式发布 GitHub 标签及其可达对象，核验完整提交后，仅在 Gitee 缺失时无 force 推送该单一标签；已有同名标签须解析到相同提交，任何分支都不改。空库初始化和私有转公开由维护者另行完成。
+2. 在 GitHub 仓库设置变量 `GITEE_RELEASE_REPO=owner/repo`，以及有该仓库标签推送、Release/附件管理及账户资料读取（`user_info`，用于取得正确的 Git 用户名）权限的 secret `GITEE_RELEASE_TOKEN`。Token 不填入产品设置、URL、源码、日志或支持对话。
+3. 正常 `release` 工作流成功后，可选的 `gitee-release-mirror` 复制原始正式版产物；也可为已有 `vX.Y.Z` 手动触发。同步任务串行，`queue: max` 保留至多100个待执行任务，避免范围内的新任务替换旧待执行版本。不会重新编译或创造新源码版本，仅复制缺失的同一个已发布标签；不创建仓库或分支，也不镜像 Docker/GHCR 镜像。
+4. 脚本核验 GitHub 原始附件摘要，先暂存为 Gitee 预发布，匿名下载校验六包及原始 checksum，最后上传完成标记，再转正式。不同内容绝不覆盖；已发布却不完整的镜像也不自动修改。Git 凭据仅在 push 子进程内存的限定 HTTP header 中使用，不进入 URL/命令行、凭据助手或 trace。运行需要 Git 和 Python 3.9+（工作流 runner 已有）。推送或上传结果不确定时先核对远端，再明确重跑同一标签，先核对身份、复用一致内容。
+5. 镜像公开下载验收后，再为实例配置来源。账户容量和版本保留策略另行确定；工作流不会自动删除旧版本或附件。
+
+完成标记和 checksum 用于所选来源信任范围内的完整性与字节核验，不等于独立密码学签名或跨源认证。Gitee CDN 无可用 ETag 或忽略 Range 时，下载会安全地从头开始。
+
+### Kubernetes 部署
+
+v2 节点通过本地 Linux Docker 或固定 SSH 执行器支持镜像 digest 更新、YAML、Helm 4.3.1 和分批发布。精确资源授权、冻结输入、人工审批、工作负载/Pod/容器检查与显式探测共同决定执行和完结，未知写入不会自动重发。请按 [发布套件指南](docs/kubernetes-release-suite.md) 在既有仓库中准备经核验的工具镜像；原 v1 节点继续遵循 [旧版镜像更新规则](docs/kubernetes-deploy.md)。[MCP 配置](docs/mcp.md#kubernetes-configuration-tools) 使用新显式授权和人工审阅。
 
 ### 配置(环境变量)
 
@@ -156,10 +192,14 @@ make build          # 前端构建 → go:embed → 单个静态二进制 ./pipe
 | `PIPEWRIGHT_ADMIN_PASSWORD` | 首次启动管理员口令 | 无(须设置) |
 | `PIPEWRIGHT_MASTER_KEY` | 凭据保险库主密钥(base64 的 32 字节);或用 `PIPEWRIGHT_MASTER_KEY_FILE` 指文件 | 未配则保险库禁用 |
 | `PIPEWRIGHT_ADDR` | HTTP 监听地址 | `:8080` |
+| `PIPEWRIGHT_OPS_CHAT_MODELS` | AI 运维助手可选的额外模型 ID，逗号分隔，最多 31 个。使用设置中当前的 AI 连接与凭据，重启后生效 | 仅当前默认模型 |
+| `PIPEWRIGHT_DATA_DIR` | Kubernetes 重启恢复使用的持久进程身份目录，重启前后保持路径和内容稳定 | `.pipewright` |
 | `PIPEWRIGHT_PUBLIC_URL` | 外部可访问的基址(如 `https://ci.example.com`)。webhook 回调、OAuth 回跳、通知里的签名审批链接、PR 状态跳转链接都需要它 | 无 |
 | `PIPEWRIGHT_ADMIN_USERNAME` | 首次启动管理员用户名 | `admin` |
 | `PIPEWRIGHT_TRUST_PROXY` | 采信 `X-Forwarded-For` 首段作为审计来源 IP(`1`/`true`/`yes`/`on`)。除非前面确有可信反代,否则别开 —— 否则任意客户端都能伪造审计来源 IP | 关 |
 | `PIPEWRIGHT_RELEASE_REPO` | 检查更新所查的 GitHub 仓库(fork 可改) | `huangchengsir/pipewright` |
+| `PIPEWRIGHT_GITEE_RELEASE_REPO` | 显式配置公开 Gitee 发布镜像 `owner/repository` | 未配则不可用 |
+| `PIPEWRIGHT_UPDATE_SOURCE` | 初始来源 `github`/`gitee`；只在管理员尚未保存来源偏好时初始化，Gitee 还需配置仓库 | `github` |
 | `PIPEWRIGHT_RUNTIME` | 设 `docker` 显式声明容器部署形态(影响自更新方式);否则经 `/.dockerenv` 自动探测 | 自动探测 |
 | `PIPEWRIGHT_AUDIT_SINK` | 远端审计 sink:`http(s)://` 端点,或填其它值作为第二份本地 JSON Lines 文件路径。本地库被删后审计仍完整 | 无 |
 
@@ -186,6 +226,17 @@ make build          # 前端构建 → go:embed → 单个静态二进制 ./pipe
 | `PIPEWRIGHT_NO_IMAGE_GC` | `1` 保留构建出的镜像,不做垃圾回收 | 关 |
 | `PIPEWRIGHT_PAC_RUNTIME` | `1` 对**所有项目**强开流水线即代码,无视各项目开关 | 关 |
 | `PIPEWRIGHT_CHAIN_MAX_DEPTH` | 流水线串联深度上限(防无限链的硬兜底) | `5` |
+
+#### 同机 Gitea
+
+Pipewright 和 Gitea 在同一台机器原生运行时，在 Pipewright 服务环境中设置以下变量，然后重启 Pipewright。
+
+    PIPEWRIGHT_LOCAL_GITEA_ORIGIN=http://localhost:3000
+    PIPEWRIGHT_LOCAL_GITEA_REPOS=team/demo.git,team/tools.git
+
+在项目中填写与登记内容完全一致的克隆地址，例如 http://localhost:3000/team/demo.git。仅登记一个 HTTP(S) 回环服务及按逗号分隔的 owner/repo.git 仓库列表。服务须可从 Pipewright 进程通过回环地址访问。如果服务仅监听 IPv6，请在服务地址与克隆地址中都使用 [::1]。使用 HTTPS 时，证书须受 Pipewright 宿主信任，并与登记的主机名或 IP 匹配。
+
+私有仓库请在项目中选择由 Gitea 账号名和只读令牌组成的 Git 凭据。两个变量都留空时，同机访问默认关闭。修改登记内容后重启生效，开启仓库缓存时也会检查登记范围。
 
 Maven 脚本或工具链构建启用 `.m2/repository`（或 `.m2`）缓存后，使用工作区根目录的仓库，不受脚本子目录影响。显式仓库选项优先，空值或禁用缓存不改变命令；不影响 Dockerfile 内的 Maven 构建。详见[构建缓存配置](docs/build-cache.md)。
 
@@ -275,6 +326,38 @@ stages:
 ```
 
 > 也可用全局环境变量 `PIPEWRIGHT_PAC_RUNTIME=1` 对**所有项目**强制开启流水线即代码(无视各项目开关),供向后兼容 / 高级用户使用。
+
+### 脚本中的 Git 上下文
+
+使用真实 DAG 执行器且执行图符合条件时，`source` 阶段的 `git_source` 会确认并绑定实际检出的提交；下游脚本可在 `commands` 中通过 Shell 读取：
+
+- `PIPELINE_ID`：本次流水线运行 ID；重试生成新运行时使用新的 ID。
+- `DATETIME`：本次运行创建时间，UTC，格式为 `yyyy-MM-dd HH:mm:ss`。
+- `TIMESTAMP`：相同创建时间对应的 Unix 秒级时间戳。
+- `CI_COMMIT_TITLE`：实际检出提交信息的首行标题。
+- `CI_COMMIT_AUTHOR`：实际检出提交的作者名称，不包含邮箱。
+- `CI_COMMIT_SOURCE`：源码仓库地址，去除用户名、密码、查询参数和片段。
+- `CI_COMMIT_SHA`：完整提交 SHA。
+- `CI_COMMIT_ID`：SHA 前 7 位。系统提供的短 SHA 使用此名称；`CI_COMMIT_SHORT_SHA` 不是系统变量。
+- `CI_COMMIT_REF_NAME`：运行选择的分支；未指定时使用项目默认分支，均未指定时可能为空。
+
+在下游 `script` 节点的 YAML 中可这样使用：
+
+```yaml
+script:
+  image: alpine:3
+  commands:
+    - |
+      printf 'run=%s time=%s timestamp=%s\n' "$PIPELINE_ID" "$DATETIME" "$TIMESTAMP"
+      printf 'source=%s ref=%s sha=%s short=%s\n' "$CI_COMMIT_SOURCE" "$CI_COMMIT_REF_NAME" "$CI_COMMIT_SHA" "$CI_COMMIT_ID"
+      printf 'title=%s author=%s\n' "$CI_COMMIT_TITLE" "$CI_COMMIT_AUTHOR"
+```
+
+自动 Git 上下文启用时，上述系统变量不能被同名用户变量覆盖。运行 ID 和时间在单次运行的各节点间保持一致；Git 元数据来自源码阶段确认的提交，重试仍按原 SHA 读取。后续工作区按已绑定的 SHA 检出；源码解析、持久化、元数据或检出校验失败会阻止下游运行，不在运行中转入兼容模式。
+
+执行前按展开后的图判断资格，重试按冻结图判断：有且仅有一个源码阶段、只包含一个 `git_source`，源码阶段无前置依赖、审批、允许失败、旁挂服务或 post，其他阶段均直接或间接依赖源码阶段；所有阶段未配置 `needs` 时沿用原有顺序依赖。其他图进入 **Git 上下文兼容模式**，保留原 DAG 的审批、post/services、多 job、源码矩阵和独立分支等行为，在执行计划记录成功后提示一次；这些图不提供自动 Git 上下文及其新增变量契约，不切换运行器或修改依赖图。两种模式均保留 Kubernetes 准备、审批和重试授权快照。旧版 legacy 固定流程不提供此新增变量契约。远程 runner 的 post 和输出变量回采仍受现有能力限制。
+
+变量由脚本容器的 Shell 展开，并非任意 YAML 字段的模板替换；`push_image` 的 `${COMMIT_SHA}` 仍是原有 tag 字段专用模板。PAC 当前先按分支读取 YAML、再由源码节点确认提交，分支变化时二者不保证同一提交。节点级 `script.env` 目前虽可解析，但当前脚本执行器尚未读取该配置；请通过平台变量或脚本赋值，不要依赖其注入。
 
 ## 技术栈
 

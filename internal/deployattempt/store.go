@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/store"
 	"regexp"
 	"strings"
 	"time"
@@ -54,12 +55,28 @@ func (s *Store) Begin(ctx context.Context, in BeginInput) (*Attempt, error) {
 	a.Source = Source{RunID: in.RunID, StageID: in.StageID, Initiator: in.Initiator, ResolvedFullSHA: in.ResolvedFullSHA}
 	// Source project/environment are authoritative local run facts, never values
 	// supplied by a browser or inferred from a server/container name.
-	err := s.db.QueryRowContext(ctx, `SELECT r.project_id,r.resolved_environment,COALESCE(v.revision,0) FROM pipeline_runs r LEFT JOIN project_config_versions v ON v.project_id=r.project_id WHERE r.id=?`, in.RunID).Scan(&a.Source.ProjectID, &a.Source.Environment, &a.Source.ConfigRevision)
+	var checkout string
+	var checkoutConflict bool
+	err := s.db.QueryRowContext(ctx, `SELECT r.project_id,r.resolved_environment,COALESCE(v.revision,0),
+		r.resolved_commit_sha,r.resolved_commit_conflict
+		FROM pipeline_runs r LEFT JOIN project_config_versions v ON v.project_id=r.project_id WHERE r.id=?`, in.RunID).
+		Scan(&a.Source.ProjectID, &a.Source.Environment, &a.Source.ConfigRevision, &checkout, &checkoutConflict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("deployattempt: source: %w", err)
+	}
+	// The ledger binds the verified checkout without widening the deployment
+	// actor's run metadata projection.
+	switch {
+	case checkoutConflict:
+		a.Source.ResolvedFullSHA = ""
+	case checkout != "":
+		if !fullSHA.MatchString(checkout) || (in.ResolvedFullSHA != "" && in.ResolvedFullSHA != checkout) {
+			return nil, ErrInvalid
+		}
+		a.Source.ResolvedFullSHA = checkout
 	}
 	body, _ := json.Marshal(a.Source)
 	_, err = s.db.ExecContext(ctx, `INSERT INTO deployment_attempts(id,run_id,project_id,created_at,source_json) VALUES(?,?,?,?,?)`, a.ID, a.Source.RunID, a.Source.ProjectID, a.CreatedAt.UnixMilli(), string(body))
@@ -324,10 +341,10 @@ func (s *Store) ListByWorkload(ctx context.Context, key string, limit int) ([]Ta
 	if limit > 100 {
 		limit = 100
 	}
-	return s.targetQuery(ctx, `SELECT id FROM deployment_attempt_targets WHERE workload_key=? ORDER BY created_at DESC,id DESC LIMIT ?`, key, limit)
+	return s.targetQuery(ctx, `SELECT id FROM deployment_attempt_targets WHERE workload_key=? ORDER BY created_at DESC,id DESC`+store.Limit(store.DialectOf(s.db), "?"), key, limit)
 }
 func (s *Store) ListByRun(ctx context.Context, runID string) ([]Attempt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM deployment_attempts WHERE run_id=? ORDER BY created_at DESC,id DESC LIMIT 100`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM deployment_attempts WHERE run_id=? ORDER BY created_at DESC,id DESC`+store.Limit(store.DialectOf(s.db), "100"), runID)
 	if err != nil {
 		return nil, err
 	}

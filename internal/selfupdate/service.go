@@ -7,6 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"github.com/google/uuid"
+	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/releasesource"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"github.com/huangchengsir/pipewright/internal/version"
 	"io"
 	"net/http"
@@ -37,6 +40,9 @@ func New(db *sql.DB, opts Options) (*Service, error) {
 	}
 	if !repoPattern.MatchString(opts.Repository) {
 		return nil, ErrInvalid
+	}
+	if opts.Sources == nil {
+		opts.Sources = releasesource.New()
 	}
 	if opts.Executable == "" {
 		var e error
@@ -137,6 +143,18 @@ func (s *Service) Close() {
 	_ = s.root.Close()
 }
 func (s *Service) Submit(ctx context.Context, in Request) (*Task, error) {
+	if err := tenancy.RequireInstanceAdministrator(ctx, s.db); err != nil {
+		return nil, err
+	}
+	// The upgrade worker has filesystem/process effects and cannot join an outer
+	// configuration transaction whose eventual commit is outside this service.
+	if configstate.Queryer(ctx, s.db) != s.db {
+		return nil, ErrConflict
+	}
+
+	if s.RequiresPrivateBuild() {
+		return nil, ErrPrivateBuild
+	}
 	if !requestPattern.MatchString(in.RequestID) || !tagPattern.MatchString(in.Target) {
 		return nil, ErrInvalid
 	}
@@ -146,19 +164,48 @@ func (s *Service) Submit(ctx context.Context, in Request) (*Task, error) {
 		return nil, ErrUnavailable
 	}
 	if old, e := s.load(ctx, "request_id=?", in.RequestID); e == nil {
-		if old.Target != in.Target {
+		if old.Target != in.Target || in.Source != "" && old.Source != in.Source {
 			return nil, ErrConflict
 		}
 		// Startup reconciliation turns a previous process's accepted task into
 		// interrupted. An accepted row here belongs to this live service and has
 		// not crossed the installation boundary; explicit retry can start it.
 		if old.State == "accepted" && !s.running[old.ID] {
+			if err := s.authorizeRestart(ctx); err != nil {
+				return nil, err
+			}
 			s.launch(*old)
 		}
 		return old, nil
 	} else if !errors.Is(e, ErrNotFound) {
 		return nil, e
 	}
+	if in.Source == "" {
+		if s.opts.PreferredSource != nil {
+			var e error
+			in.Source, e = s.opts.PreferredSource(ctx)
+			if e != nil {
+				return nil, ErrUnavailable
+			}
+		} else {
+			in.Source = releasesource.GitHub
+		}
+	}
+	if !releasesource.ValidID(in.Source) {
+		return nil, ErrInvalid
+	}
+	repository := s.opts.Repository
+	if in.Source == releasesource.Gitee {
+		var e error
+		repository, e = s.opts.Sources.Resolve(in.Source)
+		if e != nil {
+			return nil, ErrUnavailable
+		}
+		if !releasesource.StableTag(in.Target) {
+			return nil, ErrInvalid
+		}
+	}
+
 	if _, e := s.load(ctx, "active_key IS NOT NULL"); e == nil {
 		return nil, ErrConflict
 	} else if !errors.Is(e, ErrNotFound) {
@@ -173,22 +220,43 @@ func (s *Service) Submit(ctx context.Context, in Request) (*Task, error) {
 		return nil, ErrUnavailable
 	}
 	now := time.Now().UTC()
-	t := &Task{BaseSHA256: baseSHA, ID: uuid.NewString(), RequestID: in.RequestID, Target: in.Target, From: current.Version, Platform: s.opts.Platform, Repository: s.opts.Repository, Asset: "pipewright_" + strings.TrimPrefix(in.Target, "v") + "_" + s.opts.Platform + ".tar.gz", State: "accepted", CreatedAt: now, UpdatedAt: now}
+	t := &Task{BaseSHA256: baseSHA, ID: uuid.NewString(), RequestID: in.RequestID, Target: in.Target, From: current.Version, Platform: s.opts.Platform, Source: in.Source, Repository: repository, Asset: "pipewright_" + strings.TrimPrefix(in.Target, "v") + "_" + s.opts.Platform + ".tar.gz", State: "accepted", CreatedAt: now, UpdatedAt: now}
 	raw, e := encoded(t)
 	if e != nil {
 		return nil, e
 	}
-	_, e = s.db.ExecContext(ctx, "INSERT INTO selfupdate_tasks(id,instance_id,request_id,target_tag,status,active_key,record_json,created_at) VALUES(?,?,?,?,?,?,?,?)", t.ID, s.instance, t.RequestID, t.Target, t.State, s.instance, raw, now.UnixMilli())
+	e = configstate.WithWriteTxContext(ctx, s.db, func(ctx context.Context, q configstate.DBTX) error {
+		if err := tenancy.LockAuthorization(ctx, s.db); err != nil {
+			return err
+		}
+		if err := tenancy.RequireInstanceAdministrator(ctx, s.db); err != nil {
+			return err
+		}
+		if e := configstate.CheckMaintenanceAdmission(ctx, q); e != nil {
+			return e
+		}
+		_, e := q.ExecContext(ctx, "INSERT INTO selfupdate_tasks(id,instance_id,request_id,target_tag,status,active_key,record_json,created_at) VALUES(?,?,?,?,?,?,?,?)", t.ID, s.instance, t.RequestID, t.Target, t.State, s.instance, raw, now.UnixMilli())
+		return e
+	})
+	if errors.Is(e, tenancy.ErrForbidden) || errors.Is(e, tenancy.ErrConflict) {
+		return nil, e
+	}
+	if errors.Is(e, configstate.ErrMaintenance) {
+		return nil, e
+	}
 	if e != nil {
 		// The write may have committed despite a lost result. Only authoritative
 		// matching rows can establish acceptance or a definitive conflict.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if old, x := s.load(check, "request_id=?", in.RequestID); x == nil {
-			if old.Target != in.Target {
+			if old.Target != in.Target || old.Source != in.Source {
 				return nil, ErrConflict
 			}
 			if old.State == "accepted" && !s.running[old.ID] {
+				if err := s.authorizeRestart(ctx); err != nil {
+					return nil, err
+				}
 				s.launch(*old)
 			}
 			return old, nil
@@ -204,6 +272,18 @@ func (s *Service) Submit(ctx context.Context, in Request) (*Task, error) {
 	return t, nil
 }
 func (s *Service) Resume(ctx context.Context, id, requestID string) (*Task, error) {
+	if err := tenancy.RequireInstanceAdministrator(ctx, s.db); err != nil {
+		return nil, err
+	}
+	// The upgrade worker has filesystem/process effects and cannot join an outer
+	// configuration transaction whose eventual commit is outside this service.
+	if configstate.Queryer(ctx, s.db) != s.db {
+		return nil, ErrConflict
+	}
+
+	if s.RequiresPrivateBuild() {
+		return nil, ErrPrivateBuild
+	}
 	if !requestPattern.MatchString(requestID) {
 		return nil, ErrInvalid
 	}
@@ -217,12 +297,23 @@ func (s *Service) Resume(ctx context.Context, id, requestID string) (*Task, erro
 		return nil, e
 	}
 	if t.LastResumeID == requestID {
+		if err := s.authorizeRestart(ctx); err != nil {
+			return nil, err
+		}
 		if t.State == "accepted" && !s.running[t.ID] {
 			s.launch(*t)
 		}
 		return t, nil
 	}
-	if t.Repository != s.opts.Repository || t.Platform != s.opts.Platform {
+	expectedRepository := s.opts.Repository
+	if t.Source == releasesource.Gitee {
+		var x error
+		expectedRepository, x = s.opts.Sources.Resolve(t.Source)
+		if x != nil {
+			return nil, ErrConflict
+		}
+	}
+	if !releasesource.ValidID(t.Source) || t.Repository != expectedRepository || t.Platform != s.opts.Platform {
 		return nil, ErrConflict
 	}
 	if !resumable(t.State) || s.running[id] {
@@ -231,7 +322,18 @@ func (s *Service) Resume(ctx context.Context, id, requestID string) (*Task, erro
 	t.LastResumeID = requestID
 	t.State = "accepted"
 	t.Reason = ""
-	if e = s.save(ctx, t); e != nil {
+	if e = configstate.WithWriteTxContext(ctx, s.db, func(ctx context.Context, q configstate.DBTX) error {
+		if err := tenancy.LockAuthorization(ctx, s.db); err != nil {
+			return err
+		}
+		if err := tenancy.RequireInstanceAdministrator(ctx, s.db); err != nil {
+			return err
+		}
+		if e := configstate.CheckMaintenanceAdmission(ctx, q); e != nil {
+			return e
+		}
+		return s.saveWith(ctx, q, t)
+	}); e != nil {
 		return nil, e
 	}
 	s.launch(*t)
@@ -292,4 +394,17 @@ func fileDigest(path string) (string, error) {
 		return "", e
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// authorizeRestart serializes explicit recovery of an accepted task with revocation.
+func (s *Service) authorizeRestart(ctx context.Context) error {
+	return configstate.WithWriteTxContext(ctx, s.db, func(ctx context.Context, q configstate.DBTX) error {
+		if err := tenancy.LockAuthorization(ctx, s.db); err != nil {
+			return err
+		}
+		if err := tenancy.RequireInstanceAdministrator(ctx, s.db); err != nil {
+			return err
+		}
+		return configstate.CheckMaintenanceAdmission(ctx, q)
+	})
 }

@@ -1,13 +1,17 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/huangchengsir/pipewright/internal/audit"
+	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/releasesource"
 	"github.com/huangchengsir/pipewright/internal/selfupdate"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"github.com/huangchengsir/pipewright/internal/version"
 	"io"
 	"net/http"
@@ -15,7 +19,14 @@ import (
 )
 
 func makeCheckUpdateHandler(checker *version.Checker) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, checker.Check(r.Context())) }
+	return func(w http.ResponseWriter, r *http.Request) {
+		source := releasesource.ID(r.URL.Query().Get("source"))
+		if source != "" && !releasesource.ValidID(source) {
+			writeError(w, 400, "bad_request", "请求格式错误")
+			return
+		}
+		writeJSON(w, 200, checker.CheckSource(r.Context(), source))
+	}
 }
 
 type updateResult struct {
@@ -25,11 +36,16 @@ type updateResult struct {
 	To      string           `json:"to"`
 	Message string           `json:"message"`
 	Command string           `json:"command,omitempty"`
+	Reason  string           `json:"reason,omitempty"`
 	TaskID  string           `json:"taskId,omitempty"`
 	Task    *selfupdate.Task `json:"task,omitempty"`
 }
 
 func manualUpdate(w http.ResponseWriter, s *selfupdate.Service) bool {
+	if s != nil && s.RequiresPrivateBuild() {
+		writeJSON(w, 200, updateResult{Mode: "binary", Status: "manual", Reason: "private_driver_build"})
+		return true
+	}
 	mode, can := version.Mode(), version.CanSelfReplace()
 	if s != nil {
 		mode, can = s.Capabilities()
@@ -55,6 +71,18 @@ func updateError(w http.ResponseWriter, e error) {
 	if errors.Is(e, selfupdate.ErrNotFound) {
 		code, status = "not_found", 404
 	}
+	if errors.Is(e, selfupdate.ErrPrivateBuild) {
+		code, status = "update_private_driver", 409
+	}
+	if errors.Is(e, configstate.ErrMaintenance) {
+		code, status = "update_migration_active", 409
+	}
+	if errors.Is(e, tenancy.ErrForbidden) {
+		code, status = "forbidden", 403
+	}
+	if errors.Is(e, tenancy.ErrConflict) {
+		code, status = "conflict", 409
+	}
 	writeError(w, status, code, "升级任务暂不可用，请核对原任务状态")
 }
 func auditUpdate(r *http.Request, a audit.Recorder, t *selfupdate.Task, action string) {
@@ -62,7 +90,7 @@ func auditUpdate(r *http.Request, a audit.Recorder, t *selfupdate.Task, action s
 		return
 	}
 	actor := auditActor
-	_ = a.Record(r.Context(), audit.Entry{Actor: actor, Action: action, TargetType: "selfupdate_task", TargetID: t.ID, Detail: map[string]any{"target": t.Target, "state": t.State}})
+	_ = a.Record(r.Context(), audit.Entry{Actor: actor, Action: action, TargetType: "selfupdate_task", TargetID: t.ID, Detail: map[string]any{"target": t.Target, "state": t.State, "source": t.Source, "repository": t.Repository}})
 }
 func decodeUpdate(w http.ResponseWriter, r *http.Request, v any) bool {
 	return decodeUpdateBody(w, r, v, false)
@@ -115,7 +143,11 @@ func makeSelfUpdateHandler(c *version.Checker, s *selfupdate.Service, a audit.Re
 			updateError(w, selfupdate.ErrUnavailable)
 			return
 		}
-		info := c.Check(r.Context())
+		var in selfupdate.Request
+		if !decodeUpdateBody(w, r, &in, true) {
+			return
+		}
+		info := c.CheckSource(r.Context(), in.Source)
 		if info.CheckError != "" {
 			updateError(w, selfupdate.ErrUnavailable)
 			return
@@ -124,23 +156,23 @@ func makeSelfUpdateHandler(c *version.Checker, s *selfupdate.Service, a audit.Re
 			writeJSON(w, 200, updateResult{Status: "uptodate", From: info.Current, To: info.Latest})
 			return
 		}
-		// Empty legacy requests are permanently bound to the same instance/target task.
-		sum := sha256.Sum256([]byte(info.Latest))
-		in := selfupdate.Request{Target: info.Latest}
-		if !decodeUpdateBody(w, r, &in, true) {
-			return
+		if in.Target == "" {
+			in.Target = info.Latest
 		}
 		if in.Target != info.Latest {
 			updateError(w, selfupdate.ErrConflict)
 			return
 		}
+		in.Source = info.Source
+		sum := sha256.Sum256([]byte(string(in.Source) + "\x00" + info.Latest))
 		if in.RequestID == "" {
-			if existing, e := s.ForTarget(r.Context(), info.Latest); e == nil {
+			if existing, e := s.ForSourceTarget(r.Context(), in.Source, info.Latest); e == nil {
 				writeJSON(w, 202, updateResult{Mode: "binary", Status: "accepted", From: existing.From, To: existing.Target, TaskID: existing.ID, Task: existing})
 				return
 			}
 			in.RequestID = fmt.Sprintf("legacy-%x", sum)
 		}
+
 		t, e := s.Submit(r.Context(), in)
 		if e != nil {
 			updateError(w, e)
@@ -200,13 +232,17 @@ func makeUpdateTaskResumeHandler(s *selfupdate.Service, a audit.Recorder) http.H
 	}
 }
 func updateAdmissionMiddleware(s *selfupdate.Service) func(http.Handler) http.Handler {
+	return workAdmissionMiddleware(s.Admit)
+}
+
+func workAdmissionMiddleware(admit func(context.Context, string) (func(), error)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
 			websocket := strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && strings.Contains(path, "/terminal")
 			write := r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS"
 			cleanup := updateCompletionRoute(r.Method, path)
-			control := r.Method == http.MethodPost && (path == "/api/version/update" || path == "/api/version/update-tasks" || updateRouteMatches(path, "/api/version/update-tasks/_/resume"))
+			control := r.Method == http.MethodPost && (path == "/api/settings/database/start" || path == "/api/settings/database/abort" || path == "/api/settings/database/preflight" || path == "/api/settings/database/test-connection" || path == "/api/version/update" || path == "/api/version/update-tasks" || updateRouteMatches(path, "/api/version/update-tasks/_/resume"))
 			if (!write && !websocket) || cleanup || control {
 				next.ServeHTTP(w, r)
 				return
@@ -215,7 +251,7 @@ func updateAdmissionMiddleware(s *selfupdate.Service) func(http.Handler) http.Ha
 			if websocket {
 				kind = "terminal_pty"
 			}
-			release, e := s.Admit(r.Context(), kind)
+			release, e := admit(r.Context(), kind)
 			if e != nil {
 				writeError(w, 503, "maintenance", "系统正在安装升级，请稍后重试")
 				return

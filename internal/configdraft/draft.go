@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/huangchengsir/pipewright/internal/store"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,14 +28,19 @@ type draftRow struct {
 const draftColumns = `id,owner_token_id,project_id,request_id,input_digest,base_revision,policy_version,validator_version,authz_revision,operations_json,patch_digest,created_at,expires_at,applied_operation_id`
 
 func readDraft(ctx context.Context, q configstate.DBTX, where string, args ...any) (*draftRow, error) {
+	return readDraftTable(ctx, q, "mcp_config_drafts", where, args...)
+}
+func readDraftTable(ctx context.Context, q configstate.DBTX, table, where string, args ...any) (*draftRow, error) {
 	d := &draftRow{}
 	var raw string
 	var applied sql.NullString
-	e := q.QueryRowContext(ctx, `SELECT `+draftColumns+` FROM mcp_config_drafts WHERE `+where, args...).Scan(&d.id, &d.token, &d.project, &d.request, &d.input, &d.base, &d.policy, &d.validator, &d.authz, &raw, &d.patchDigest, &d.created, &d.expiry, &applied)
+	e := q.QueryRowContext(ctx, `SELECT `+draftColumns+` FROM `+table+` WHERE `+where, args...).Scan(&d.id, &d.token, &d.project, &d.request, &d.input, &d.base, &d.policy, &d.validator, &d.authz, &raw, &d.patchDigest, &d.created, &d.expiry, &applied)
 	if e != nil {
 		return nil, e
 	}
-	if len(raw) > 16384 || json.Unmarshal([]byte(raw), &d.ops) != nil {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if len(raw) > 16384 || decoder.Decode(&d.ops) != nil {
 		return nil, ErrUnavailable
 	}
 	if !sameDigest(d.patchDigest, digest(d.ops)) {
@@ -59,13 +66,26 @@ func (s *Service) Create(ctx context.Context, tokenID string, in CreateRequest) 
 		return nil, e
 	}
 	inputHash := digest(in)
+	for _, o := range ops {
+		if sectionFor(o.Type) == "kubernetes" {
+			m := hmac.New(sha256.New, s.cursorKey)
+			m.Write([]byte("kubernetes-draft-input-v2\x00"))
+			b, _ := json.Marshal(in)
+			m.Write(b)
+			inputHash = base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+			break
+		}
+	}
 	var out *Draft
-	e = configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	e = s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		t, e := s.locks(ctx, q, tokenID, g)
 		if e != nil {
 			return e
 		}
 		if e = authorize(t, in.ProjectID, "propose", ops); e != nil {
+			return e
+		}
+		if e = s.configurationWrite(ctx, q, in.ProjectID, ops); e != nil {
 			return e
 		}
 		// Persistent identity is resolved before mutable defaults and base checks.
@@ -89,6 +109,10 @@ func (s *Service) Create(ctx context.Context, tokenID string, in CreateRequest) 
 		}
 		if d.policy != in.PolicyVersion {
 			return ErrPolicy
+		}
+		ops, e = s.sealKubernetes(d, ops)
+		if e != nil {
+			return e
 		}
 		_, diff, e := s.patch(d, ops, g)
 		if e != nil {
@@ -261,6 +285,11 @@ func (s *Service) reviewDigest(r *draftRow, diff []Diff) string {
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 func (s *Service) draftView(ctx context.Context, q configstate.DBTX, t *auth.MCPToken, r *draftRow, g guard) (*Draft, error) {
+	for _, op := range r.ops {
+		if err := s.configurationRead(ctx, q, r.project, sectionFor(op.Type)); err != nil {
+			return nil, err
+		}
+	}
 	if r.token != t.ID {
 		return nil, ErrForbidden
 	}
@@ -384,7 +413,7 @@ func (s *Service) get(ctx context.Context, tokenID, draftID, adminID string) (*D
 	}
 	var out *Draft
 	var owner string
-	e = configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	e = s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		r, e := readDraft(ctx, q, `id=?`, draftID)
 		if e != nil {
 			return ErrForbidden
@@ -405,6 +434,12 @@ func (s *Service) get(ctx context.Context, tokenID, draftID, adminID string) (*D
 		out, e = s.draftView(ctx, q, t, r, g)
 		if e != nil {
 			return e
+		}
+		if adminID != "" && out.State == "active" {
+			out.KubernetesReview, e = s.kubernetesReview(configstate.WithTxContext(ctx, s.db, q), r.project, r.ops, g)
+			if e != nil {
+				return e
+			}
 		}
 		actor := owner
 		if adminID != "" {
@@ -434,7 +469,7 @@ func (s *Service) approvalView(ctx context.Context, q configstate.DBTX, r *draft
 	var revoked sql.NullInt64
 	var consumed sql.NullString
 	var digest string
-	e := q.QueryRowContext(ctx, `SELECT id,expires_at,revoked_at,consumed_by_operation_id,review_digest FROM mcp_config_approvals WHERE draft_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, r.id).Scan(&a.ID, &expiry, &revoked, &consumed, &digest)
+	e := q.QueryRowContext(ctx, `SELECT id,expires_at,revoked_at,consumed_by_operation_id,review_digest FROM mcp_config_approvals WHERE draft_id=? ORDER BY created_at DESC,id DESC`+store.Limit(store.DialectOf(s.db), "1"), r.id).Scan(&a.ID, &expiry, &revoked, &consumed, &digest)
 	if errors.Is(e, sql.ErrNoRows) {
 		return a, nil
 	}
@@ -470,7 +505,7 @@ func (s *Service) Approve(ctx context.Context, adminID, draftID string, in Appro
 	}
 	var out *Approval
 	var owner string
-	e = configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	e = s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		r, e := readDraft(ctx, q, `id=?`, draftID)
 		if e != nil {
 			return ErrForbidden
@@ -484,6 +519,9 @@ func (s *Service) Approve(ctx context.Context, adminID, draftID string, in Appro
 			return ErrForbidden
 		}
 		if _, e = configstate.LockProject(ctx, q, s.db, r.project); e != nil {
+			return e
+		}
+		if e = s.configurationApproval(ctx, q, adminID, r.project, r.ops); e != nil {
 			return e
 		}
 		if e = authorize(t, r.project, "apply", r.ops); e != nil {

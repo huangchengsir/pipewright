@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"strings"
 	"time"
 
@@ -117,11 +118,12 @@ type Spec struct {
 
 // Config 是流水线配置领域模型(spec + 渲染 YAML + 状态 + 更新时间)。
 type Config struct {
-	Spec      Spec
-	YAML      string
-	Status    string
-	UpdatedAt time.Time
-	SavedAt   *time.Time
+	HistoryVersionID string
+	Spec             Spec
+	YAML             string
+	Status           string
+	UpdatedAt        time.Time
+	SavedAt          *time.Time
 }
 
 // Service 定义流水线配置领域对外接口。
@@ -147,16 +149,26 @@ func RenderYAML(spec Spec) (string, error) { return renderYAML(spec) }
 
 // service 是 store 支撑的 Service 实现。
 type service struct {
-	db *sql.DB
+	db               *sql.DB
+	releaseProtector ReleaseConfigProtector
+	historyCipher    HistoryCipher
 }
 
 // New 构造 Service(经参数化 SQL 触库)。不在此做任何重活
 // (无 init() 副作用、无包级重对象,避免抬高空载内存)。
-func New(db *sql.DB) Service {
-	return &service{db: db}
+func New(db *sql.DB, opts ...ServiceOption) Service {
+	s := &service{db: db}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *service) Get(ctx context.Context, projectID string) (*Config, error) {
+	if err := tenancy.Check(ctx, s.db, "pipeline.read", "project", projectID); err != nil {
+		return nil, err
+	}
+
 	cfg, err := s.load(ctx, projectID)
 	if err == nil {
 		// 给 git_source 任务预填项目绑定的仓库/分支/凭据(字段留空时)+ 卡片摘要,
@@ -231,6 +243,13 @@ func (s *service) fillSourceDefaults(ctx context.Context, projectID string, spec
 }
 
 func (s *service) Save(ctx context.Context, projectID string, spec Spec) (*Config, error) {
+	if err := tenancy.Check(ctx, s.db, "pipeline.edit", "project", projectID); err != nil {
+		return nil, err
+	}
+
+	if err := authorizeConfigReferences(ctx, s.db, spec); err != nil {
+		return nil, err
+	}
 	// 确保配置已存在(惰性默认);Get 也完成项目存在性校验。
 	if _, err := s.Get(ctx, projectID); err != nil {
 		return nil, err
@@ -241,24 +260,30 @@ func (s *service) Save(ctx context.Context, projectID string, spec Spec) (*Confi
 		return nil, err
 	}
 
-	specJSON, err := json.Marshal(normalized)
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: marshal spec: %w", err)
-	}
-	renderedYAML, err := renderYAML(normalized)
-	if err != nil {
-		return nil, err
-	}
-
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	err = configstate.MutateProject(ctx, s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
-		_, writeErr := q.ExecContext(txctx,
-			`UPDATE pipeline_configs
-		 SET spec_json = ?, spec_yaml = ?, status = ?, updated_at = ?, saved_at = ?
-		 WHERE project_id = ?`,
-			string(specJSON), renderedYAML, statusDraft, nowStr, nowStr, projectID,
-		)
-		return writeErr
+	err = configstate.MutateProject(configstate.WithWriteAdmission(ctx, tenancy.LockAuthorization), s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
+		if err := tenancy.LockAuthorization(txctx, s.db); err != nil {
+			return err
+		}
+		if err := tenancy.Check(txctx, s.db, "pipeline.edit", "project", projectID); err != nil {
+			return err
+		}
+		if err := authorizeConfigReferences(txctx, s.db, spec); err != nil {
+			return err
+		}
+
+		if err := s.protectReleaseConfigs(txctx, projectID, &normalized); err != nil {
+			return err
+		}
+		specJSON, err := json.Marshal(normalized)
+		if err != nil {
+			return err
+		}
+		renderedYAML, err := renderYAML(normalized)
+		if err != nil {
+			return err
+		}
+		return StoreHistoryGraph(txctx, q, s.historyCipher, projectID, specJSON, renderedYAML, nowStr)
 	})
 	if errors.Is(err, configstate.ErrNotFound) {
 		return nil, ErrProjectNotFound
@@ -271,17 +296,23 @@ func (s *service) Save(ctx context.Context, projectID string, spec Spec) (*Confi
 
 // load 读取已存在的配置行。无行 → sql.ErrNoRows(由 Get 转惰性默认)。
 func (s *service) load(ctx context.Context, projectID string) (*Config, error) {
+	predicate, authErr := tenancy.QueryPredicate(ctx, s.db, "pipeline.read", "pc.project_id")
+	if authErr != nil {
+		return nil, authErr
+	}
+
 	var (
 		specJSON   string
 		specYAML   string
 		status     string
 		updatedStr string
 		savedStr   sql.NullString
+		historyID  sql.NullString
 	)
 	err := configstate.Queryer(ctx, s.db).QueryRowContext(ctx,
-		`SELECT spec_json, spec_yaml, status, updated_at, saved_at
-		 FROM pipeline_configs WHERE project_id = ?`, projectID,
-	).Scan(&specJSON, &specYAML, &status, &updatedStr, &savedStr)
+		`SELECT spec_json, spec_yaml, status, updated_at, saved_at, history_version_id
+		 FROM pipeline_configs pc WHERE pc.project_id = ? AND `+predicate.SQL, append([]any{projectID}, predicate.Args...)...,
+	).Scan(&specJSON, &specYAML, &status, &updatedStr, &savedStr, &historyID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows
@@ -301,7 +332,7 @@ func (s *service) load(ctx context.Context, projectID string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: parse updated_at: %w", err)
 	}
-	cfg := &Config{Spec: spec, YAML: specYAML, Status: status, UpdatedAt: updated}
+	cfg := &Config{Spec: spec, YAML: specYAML, Status: status, UpdatedAt: updated, HistoryVersionID: historyID.String}
 	if savedStr.Valid {
 		saved, err := time.Parse(time.RFC3339, savedStr.String)
 		if err != nil {
@@ -337,13 +368,26 @@ func (s *service) createDefault(ctx context.Context, projectID string) (*Config,
 		return nil, err
 	}
 
+	if err := tenancy.Check(ctx, s.db, "pipeline.edit", "project", projectID); err != nil {
+		if errors.Is(err, tenancy.ErrForbidden) {
+			return &Config{Spec: spec, YAML: renderedYAML, Status: statusDraft}, nil
+		}
+		return nil, err
+	}
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
-	err = configstate.MutateProject(ctx, s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
+	err = configstate.MutateProject(configstate.WithWriteAdmission(ctx, tenancy.LockAuthorization), s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
+		if err := tenancy.LockAuthorization(txctx, s.db); err != nil {
+			return err
+		}
+		if err := tenancy.Check(txctx, s.db, "pipeline.edit", "project", projectID); err != nil {
+			return err
+		}
+
 		_, writeErr := q.ExecContext(txctx,
-			`INSERT INTO pipeline_configs (project_id, spec_json, spec_yaml, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?) `+
-				store.DoNothingSuffix(store.DialectOf(s.db), []string{"project_id"}),
+			store.InsertSQL(store.DialectOf(s.db), "pipeline_configs",
+				[]string{"project_id", "spec_json", "spec_yaml", "status", "created_at", "updated_at"}, []string{"?", "?", "?", "?", "?", "?"},
+				[]string{"project_id"}, nil),
 			projectID, string(specJSON), renderedYAML, statusDraft, nowStr, nowStr,
 		)
 		return writeErr
@@ -515,6 +559,9 @@ func normalizeSpec(in Spec) (Spec, error) {
 		return Spec{}, err
 	}
 
+	if err := ValidateKubernetesStages(out); err != nil {
+		return Spec{}, err
+	}
 	return out, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/huangchengsir/pipewright/internal/store"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,7 +72,7 @@ func (s *Service) entryPage(ctx context.Context, q querier, id, cursor string, l
 			out.Cursor = EventCursor(id, out.Watermark)
 			return out, ErrReset
 		}
-		query = `SELECT seq,kind,run_id,call_id,body,created_at FROM ops_chat_entries WHERE session_id=? AND seq>? AND created_at>=? ORDER BY seq LIMIT ?`
+		query = `SELECT seq,kind,run_id,call_id,body,created_at FROM ops_chat_entries WHERE session_id=? AND seq>? AND created_at>=? ORDER BY seq` + store.Limit(store.DialectOf(s.db), "?")
 		args = append(args, seq, cutoff, limit)
 	} else {
 		if cursor != "" {
@@ -85,7 +86,7 @@ func (s *Service) entryPage(ctx context.Context, q querier, id, cursor string, l
 			query += " AND seq<?"
 			args = append(args, seq)
 		}
-		query += " ORDER BY seq DESC LIMIT ?"
+		query += " ORDER BY seq DESC" + store.Limit(store.DialectOf(s.db), "?")
 		args = append(args, limit)
 	}
 	rows, err := q.QueryContext(ctx, query, args...)
@@ -100,17 +101,11 @@ func (s *Service) entryPage(ctx context.Context, q querier, id, cursor string, l
 		if rows.Scan(&e.Seq, &e.Kind, &e.RunID, &e.CallID, &b, &created) != nil {
 			return out, ErrStorage
 		}
-		var body struct {
-			Text        string
-			Status      string
-			Summary     *RunSummary
-			RefSeq      int64
-			RevisionSeq int64
-		}
+		var body entryBody
 		if err = s.open(b, &body); err != nil {
 			return out, err
 		}
-		e.Text, e.Status = body.Text, body.Status
+		e.Text, e.Status, e.Model = body.Text, body.Status, body.Model
 		e.Summary = body.Summary
 		e.ReplaceSeq = body.RefSeq
 		e.RevisionSeq = body.RevisionSeq
@@ -134,14 +129,11 @@ func (s *Service) entryPage(ctx context.Context, q querier, id, cursor string, l
 			if q.QueryRowContext(ctx, "SELECT body,kind FROM ops_chat_entries WHERE session_id=? AND seq=?", id, e.ReplaceSeq).Scan(&b, &kind) != nil {
 				return out, ErrStorage
 			}
-			var body struct {
-				Text, Status string
-				RevisionSeq  int64
-			}
+			var body entryBody
 			if err = s.open(b, &body); err != nil {
 				return out, err
 			}
-			e.Kind, e.Text, e.Status = kind, body.Text, body.Status
+			e.Kind, e.Text, e.Status, e.Model = kind, body.Text, body.Status, body.Model
 			e.RevisionSeq = body.RevisionSeq
 		}
 		if e.RunID != "" && (e.Kind == "assistant" || e.Kind == "analysis") {
@@ -211,7 +203,7 @@ func (s *Service) entryPage(ctx context.Context, q querier, id, cursor string, l
 }
 func (s *Service) Entries(ctx context.Context, id, before string, limit int) (EntryPage, error) {
 	var out EntryPage
-	if err := s.registerSecrets(); err != nil {
+	if err := s.registerSecrets(ctx); err != nil {
 		return out, err
 	}
 	err := s.transaction(ctx, false, func(tx *sql.Tx) error { var e error; out, e = s.entryPage(ctx, tx, id, before, limit, false); return e })
@@ -219,7 +211,7 @@ func (s *Service) Entries(ctx context.Context, id, before string, limit int) (En
 }
 func (s *Service) Events(ctx context.Context, id, after string, limit int) (EntryPage, error) {
 	var out EntryPage
-	if err := s.registerSecrets(); err != nil {
+	if err := s.registerSecrets(ctx); err != nil {
 		return out, err
 	}
 	err := s.transaction(ctx, false, func(tx *sql.Tx) error { var e error; out, e = s.entryPage(ctx, tx, id, after, limit, true); return e })
@@ -237,7 +229,11 @@ func (s *Service) ListContext(ctx context.Context, before string, limit int, key
 	if err != nil {
 		return out, err
 	}
-	if err = s.registerSecrets(); err != nil {
+	if err = s.registerSecrets(ctx); err != nil {
+		return out, err
+	}
+	key, err = s.contextKey(ctx, key)
+	if err != nil {
 		return out, err
 	}
 	err = s.transaction(ctx, false, func(tx *sql.Tx) error {
@@ -251,18 +247,27 @@ func (s *Service) ListContext(ctx context.Context, before string, limit int, key
 				return ErrStorage
 			}
 		}
+		if out.ActiveSessionID != "" {
+			if _, e := s.session(ctx, tx, out.ActiveSessionID); e != nil {
+				out.ActiveSessionID = ""
+			}
+		}
 		if before != "" {
 			if _, e := s.session(ctx, tx, before); e != nil {
 				return ErrInvalid
 			}
 		}
-		query := "SELECT id FROM ops_chat_sessions"
-		args := []any{}
+		predicate, e := s.sessionPredicate(ctx, tx, "chat.id")
+		if e != nil {
+			return e
+		}
+		query := "SELECT chat.id FROM ops_chat_sessions chat WHERE " + predicate.SQL
+		args := append([]any{}, predicate.Args...)
 		if before != "" {
-			query += " WHERE id<?"
+			query += " AND chat.id<?"
 			args = append(args, before)
 		}
-		query += " ORDER BY id DESC LIMIT ?"
+		query += " ORDER BY chat.id DESC" + store.Limit(store.DialectOf(s.db), "?")
 		args = append(args, limit+1)
 		rows, e := tx.QueryContext(ctx, query, args...)
 		if e != nil {
@@ -298,7 +303,7 @@ func (s *Service) ListContext(ctx context.Context, before string, limit int, key
 	return out, err
 }
 func (s *Service) Snapshot(ctx context.Context, id string) (*Snapshot, error) {
-	if err := s.registerSecrets(); err != nil {
+	if err := s.registerSecrets(ctx); err != nil {
 		return nil, err
 	}
 	out := &Snapshot{Runs: []Run{}, Calls: []Call{}, Confirmations: []Confirmation{}}
@@ -319,7 +324,7 @@ func (s *Service) Snapshot(ctx context.Context, id string) (*Snapshot, error) {
 				visibleRuns[entry.RunID] = true
 			}
 		}
-		rows, e := tx.QueryContext(ctx, "SELECT id FROM ops_chat_runs WHERE session_id=? ORDER BY created_at DESC,id DESC LIMIT 100", id)
+		rows, e := tx.QueryContext(ctx, "SELECT id FROM ops_chat_runs WHERE session_id=? ORDER BY created_at DESC,id DESC"+store.Limit(store.DialectOf(s.db), "100"), id)
 		if e != nil {
 			return ErrStorage
 		}
@@ -467,7 +472,7 @@ func (s *Service) notify(id string) {
 	}
 }
 func (s *Service) contextMessages(ctx context.Context, id string) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT kind,body FROM ops_chat_entries WHERE session_id=? AND context_allowed=1 ORDER BY seq DESC LIMIT 20`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT kind,body FROM ops_chat_entries WHERE session_id=? AND context_allowed=1 ORDER BY seq DESC`+store.Limit(store.DialectOf(s.db), "20"), id)
 	if err != nil {
 		return nil, ErrStorage
 	}

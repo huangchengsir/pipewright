@@ -100,6 +100,14 @@ func (s *Service) Prepare(ctx context.Context, runID string) (context.Context, e
 		if known > 0 {
 			return ctx, ErrUnavailable
 		}
+		// A confirmed product release must never fall through to a provider
+		// that loads current (rather than confirmed) inputs.
+		if err := s.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_run_requests WHERE run_id=? AND scope LIKE 'product-release:%'`, runID).Scan(&known); err != nil {
+			return ctx, err
+		}
+		if known > 0 {
+			return ctx, ErrUnavailable
+		}
 	}
 	if errors.Is(e, ErrUnavailable) && s.provider != nil {
 		snap, err := s.provider(ctx, runID)
@@ -120,6 +128,15 @@ func (s *Service) Prepare(ctx context.Context, runID string) (context.Context, e
 	if l.sourceConflict {
 		return ctx, ErrConflict
 	}
+	resuming, resumeErr := s.sameAttemptContinuation(ctx, runID)
+	if resumeErr != nil {
+		return ctx, resumeErr
+	}
+	if resuming {
+		if err := s.prepareContinuationNodes(ctx, runID, l); err != nil {
+			return ctx, err
+		}
+	}
 	rs, e := s.records(ctx, runID)
 	if e != nil {
 		return ctx, e
@@ -128,6 +145,19 @@ func (s *Service) Prepare(ctx context.Context, runID string) (context.Context, e
 		e = configstate.WithWriteTxContext(ctx, s.db, func(tx context.Context, q configstate.DBTX) error {
 			var state, owner string
 			if e := q.QueryRowContext(tx, "SELECT state,owner_epoch FROM run_retry_dispatch WHERE attempt_id=?", runID).Scan(&state, &owner); e != nil {
+				return e
+			}
+			if resuming {
+				if e := s.lock(tx, q, l); e != nil {
+					return e
+				}
+				if l.active != "" && l.active != runID {
+					return ErrConflict
+				}
+				if _, e := q.ExecContext(tx, `UPDATE run_retry_dispatch SET owner_epoch=?,state='running',updated_at=? WHERE attempt_id=? AND state IN ('running','accepted','outcome_unknown')`, s.owner, time.Now().UnixMilli(), runID); e != nil {
+					return e
+				}
+				_, e := q.ExecContext(tx, `UPDATE run_retry_requests SET state='running',reason_code='' WHERE attempt_id=?`, runID)
 				return e
 			}
 			if owner != s.owner || state == "outcome_unknown" {
@@ -156,8 +186,39 @@ func (s *Service) Prepare(ctx context.Context, runID string) (context.Context, e
 				action = "control"
 			}
 		}
+		if resuming && r.origin == "executed" {
+			switch r.status {
+			case "success":
+				action = "reuse"
+			case "failed", "outcome_unknown":
+				action = "blocked"
+			case "skipped":
+				action = "skip"
+			}
+		}
 		ex.decisions[n.Key] = Decision{Action: action, Status: r.status, SourceAttemptID: r.source, SourceNodeKey: r.sourceKey}
 		ex.nodes[n.Key] = n
+	}
+	if ex.IsRecovery() {
+		checked, err := s.kubernetesCheckContext(ctx, runID)
+		if err != nil {
+			return ctx, err
+		}
+		ctx = checked
+		if code, err := s.kubernetesBoundary(ctx, l.root); err != nil {
+			return ctx, err
+		} else if code != "" {
+			return ctx, ErrBlocked
+		}
+		for _, n := range l.graph.Nodes {
+			if n.Type != "deploy_kubernetes" || ex.decisions[n.Key].Action != "reuse" {
+				continue
+			}
+			o, err := s.outcome(ctx, l, n, rs[n.Key])
+			if err != nil || !s.kubernetesOutcomeChecked(ctx, o) {
+				return ctx, ErrUnavailable
+			}
+		}
 	}
 	if ex.IsRecovery() && s.preflight != nil {
 		plan := &Plan{}
@@ -471,6 +532,9 @@ func (e *execution) Finish(ctx context.Context, n NodeRef, o Outcome) error {
 	}
 	err = configstate.WithWriteTxContext(ctx, e.svc.db, func(tx context.Context, q configstate.DBTX) error {
 		if err := e.svc.lock(tx, q, e.l); err != nil {
+			return err
+		}
+		if err := e.svc.validateKubernetesReceipt(tx, e.runID, n, o); err != nil {
 			return err
 		}
 		if o.DeploymentNotDispatched {

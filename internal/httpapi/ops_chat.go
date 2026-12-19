@@ -47,12 +47,18 @@ func opsHandler(s *opschat.Service, operation string) http.HandlerFunc {
 				return
 			}
 		}
+		if (operation == "capabilities" || operation == "tools") && s != nil {
+			if err := s.AuthorizeCatalog(r.Context()); err != nil {
+				opsError(w, err)
+				return
+			}
+		}
 		if operation == "capabilities" {
 			if s == nil {
 				writeJSON(w, 200, opschat.Capabilities{})
 				return
 			}
-			writeJSON(w, 200, s.Capabilities())
+			writeJSON(w, 200, s.CapabilitiesContext(r.Context()))
 			return
 		}
 		if operation == "tools" {
@@ -148,8 +154,14 @@ func opsHandler(s *opschat.Service, operation string) http.HandlerFunc {
 				status = http.StatusAccepted
 			}
 		case "preview":
-			if err = opsQuery(r, "callIds"); err == nil {
-				value, err = s.AnalysisPreview(r.Context(), id, strings.Split(r.URL.Query().Get("callIds"), ","))
+			if err = opsQuery(r, "callIds", "modelBinding"); err == nil {
+				query := r.URL.Query()
+				ids := strings.Split(query.Get("callIds"), ",")
+				if query.Has("modelBinding") {
+					value, err = s.AnalysisPreviewForModel(r.Context(), id, ids, query.Get("modelBinding"))
+				} else {
+					value, err = s.AnalysisPreview(r.Context(), id, ids)
+				}
 			}
 		case "analysis":
 			var in opschat.AnalysisInput
@@ -171,6 +183,9 @@ func opsHandler(s *opschat.Service, operation string) http.HandlerFunc {
 }
 
 func opsError(w http.ResponseWriter, err error) {
+	if writeAuthorizationError(w, err) {
+		return
+	}
 	status, code := http.StatusInternalServerError, "ops_storage_failed"
 	switch {
 	case errors.Is(err, opschat.ErrNotFound):
@@ -227,62 +242,7 @@ func opsDecode(w http.ResponseWriter, r *http.Request, out any, optional bool) e
 }
 
 func opsJSON(raw []byte, out any) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' || len(raw) > 64<<10 {
-		return opschat.ErrInvalid
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var walk func(int) error
-	walk = func(depth int) error {
-		if depth > 16 {
-			return opschat.ErrInvalid
-		}
-		t, err := d.Token()
-		if err != nil {
-			return err
-		}
-		if delim, ok := t.(json.Delim); ok {
-			switch delim {
-			case '{':
-				seen := map[string]bool{}
-				for d.More() {
-					k, e := d.Token()
-					if e != nil {
-						return e
-					}
-					key, ok := k.(string)
-					if !ok || seen[strings.ToLower(key)] {
-						return opschat.ErrInvalid
-					}
-					seen[strings.ToLower(key)] = true
-					if e = walk(depth + 1); e != nil {
-						return e
-					}
-				}
-			case '[':
-				for d.More() {
-					if e := walk(depth + 1); e != nil {
-						return e
-					}
-				}
-			default:
-				return opschat.ErrInvalid
-			}
-			_, err = d.Token()
-			return err
-		}
-		return nil
-	}
-	if err := walk(0); err != nil {
-		return opschat.ErrInvalid
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return opschat.ErrInvalid
-	}
-	d = json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if d.Decode(out) != nil {
+	if strictObjectJSON(raw, out, 64<<10) != nil {
 		return opschat.ErrInvalid
 	}
 	return nil
@@ -345,6 +305,10 @@ func opsEventsHandler(s *opschat.Service, authn auth.Authenticator, interval tim
 				write("auth", "", map[string]string{"code": "unauthorized"})
 				return false
 			}
+			if e := s.AuthorizeRead(r.Context(), id); e != nil {
+				write("auth", "", map[string]string{"code": "access_denied"})
+				return false
+			}
 			return true
 		}
 		if !authorized() {
@@ -364,6 +328,9 @@ func opsEventsHandler(s *opschat.Service, authn auth.Authenticator, interval tim
 				return
 			}
 			for _, entry := range page.Entries {
+				if !authorized() {
+					return
+				}
 				cursor = opschat.EventCursor(id, entry.Seq)
 				if !write("entry", cursor, entry) {
 					return
@@ -382,7 +349,7 @@ func opsEventsHandler(s *opschat.Service, authn auth.Authenticator, interval tim
 					if !authorized() {
 						return
 					}
-					if !s.Capabilities().Available {
+					if !s.Available() {
 						write("unavailable", "", map[string]string{"code": "ops_unavailable"})
 						return
 					}

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/auth"
 	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -24,8 +25,8 @@ type operationRow struct {
 
 func (s *Service) readOperation(ctx context.Context, q configstate.DBTX, where string, lock bool, args ...any) (*operationRow, error) {
 	x := &operationRow{}
-	sqlText := `SELECT id,token_id,project_id,request_id,input_digest,draft_id,approval_id,owner_epoch,state,reason,before_revision,after_revision,result_json FROM mcp_config_operations WHERE ` + where
-	if lock && store.DialectOf(s.db) == store.MySQL {
+	sqlText := `SELECT id,token_id,project_id,request_id,input_digest,draft_id,approval_id,owner_epoch,state,reason,before_revision,after_revision,result_json FROM mcp_config_operations` + store.LockHint(store.DialectOf(s.db), lock) + ` WHERE ` + where
+	if lock && store.DialectOf(s.db).RowLocks() && store.DialectOf(s.db) != store.SQLServer {
 		sqlText += " FOR UPDATE"
 	}
 	e := q.QueryRowContext(ctx, sqlText, args...).Scan(&x.id, &x.token, &x.project, &x.request, &x.input, &x.draft, &x.approval, &x.owner, &x.state, &x.reason, &x.before, &x.after, &x.result)
@@ -67,7 +68,7 @@ func (s *Service) Apply(ctx context.Context, tokenID string, in ApplyRequest) (*
 	hash := digest(in)
 	var intent *operationRow
 	execute := false
-	e = configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	e = s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		t, e := s.locks(ctx, q, tokenID, g)
 		if e != nil {
 			return e
@@ -94,6 +95,9 @@ func (s *Service) Apply(ctx context.Context, tokenID string, in ApplyRequest) (*
 		r, e := readDraft(ctx, q, `id=? AND owner_token_id=?`, in.DraftID, tokenID)
 		if e != nil {
 			return ErrForbidden
+		}
+		if e = s.configurationWrite(ctx, q, r.project, r.ops); e != nil {
+			return e
 		}
 		if e = authorize(t, r.project, "apply", r.ops); e != nil {
 			return e
@@ -131,7 +135,7 @@ func (s *Service) Apply(ctx context.Context, tokenID string, in ApplyRequest) (*
 	work, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	commitAttempted := false
-	e = configstate.WithWriteTx(work, s.db, func(q configstate.DBTX) error {
+	e = s.withWriteTx(work, func(q configstate.DBTX) error {
 		t, e := s.locks(work, q, tokenID, g)
 		if e != nil {
 			return e
@@ -150,12 +154,18 @@ func (s *Service) Apply(ctx context.Context, tokenID string, in ApplyRequest) (*
 			return ErrIdempotency
 		}
 		where := `id=? AND owner_token_id=?`
-		if store.DialectOf(s.db) == store.MySQL {
+		if store.DialectOf(s.db).RowLocks() && store.DialectOf(s.db) != store.SQLServer {
 			where += " FOR UPDATE"
 		}
-		r, e := readDraft(work, q, where, in.DraftID, tokenID)
+		r, e := readDraftTable(work, q, "mcp_config_drafts"+store.LockHint(store.DialectOf(s.db), true), where, in.DraftID, tokenID)
 		if e != nil {
 			return ErrForbidden
+		}
+		if e = s.configurationWrite(work, q, r.project, r.ops); e != nil {
+			return e
+		}
+		if e = s.configurationApproval(work, q, approver, r.project, r.ops); e != nil {
+			return e
 		}
 		if e = authorize(t, r.project, "apply", r.ops); e != nil {
 			return e
@@ -203,8 +213,8 @@ func (s *Service) Apply(ctx context.Context, tokenID string, in ApplyRequest) (*
 		var aBase, aAuthz, aExpiry int64
 		var revoked sql.NullInt64
 		var consumed sql.NullString
-		stmt := `SELECT draft_id,token_id,project_id,base_revision,policy_version,validator_version,authz_revision,patch_digest,review_digest,approver,expires_at,revoked_at,consumed_by_operation_id FROM mcp_config_approvals WHERE id=?`
-		if store.DialectOf(s.db) == store.MySQL {
+		stmt := `SELECT draft_id,token_id,project_id,base_revision,policy_version,validator_version,authz_revision,patch_digest,review_digest,approver,expires_at,revoked_at,consumed_by_operation_id FROM mcp_config_approvals` + store.LockHint(store.DialectOf(s.db), true) + ` WHERE id=?`
+		if store.DialectOf(s.db).RowLocks() && store.DialectOf(s.db) != store.SQLServer {
 			stmt += " FOR UPDATE"
 		}
 		e = q.QueryRowContext(work, stmt, in.ApprovalID).Scan(&aDraft, &aToken, &aProject, &aBase, &aPolicy, &aValidator, &aAuthz, &aPatch, &aReview, &aApprover, &aExpiry, &revoked, &consumed)
@@ -229,7 +239,15 @@ func (s *Service) Apply(ctx context.Context, tokenID string, in ApplyRequest) (*
 			if e != nil {
 				return ErrUnsupported
 			}
-			if _, e = q.ExecContext(work, `UPDATE pipeline_configs SET spec_json=?,spec_yaml=?,updated_at=?,saved_at=? WHERE project_id=?`, string(raw), yaml, stamp, stamp, r.project); e != nil {
+			actor := "MCP"
+			if s.opts.HistoryActor != nil {
+				actor, e = s.opts.HistoryActor(work, q, approver)
+				if e != nil {
+					return e
+				}
+			}
+			historyContext := pipeline.WithHistoryAuthor(work, actor, pipeline.HistorySourceMCP)
+			if e = pipeline.StoreHistoryGraph(historyContext, q, s.opts.HistoryCipher, r.project, raw, yaml, stamp); e != nil {
 				return e
 			}
 		}
@@ -301,7 +319,7 @@ func (s *Service) AdminOperation(ctx context.Context, adminID, operationID strin
 		return nil, ErrInvalid
 	}
 	var out *OperationResult
-	err := configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	err := s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		if err := configstate.LockEpochs(ctx, q, s.db, configstate.EpochPolicy, configstate.EpochSecrets, configstate.EpochExecutor); err != nil {
 			return err
 		}
@@ -311,6 +329,9 @@ func (s *Service) AdminOperation(ctx context.Context, adminID, operationID strin
 		x, err := s.readOperation(ctx, q, `id=?`, false, operationID)
 		if err != nil {
 			return ErrForbidden
+		}
+		if err = s.configurationApproval(ctx, q, adminID, x.project, nil); err != nil {
+			return err
 		}
 		out = operationView(x)
 		return s.audit(ctx, q, "admin", "mcp_config_operation_inspect", x.project, x.draft, nil)
@@ -339,10 +360,10 @@ func renderRawYAML(raw []byte) (string, error) {
 func (s *Service) finishFailed(ctx context.Context, x *operationRow, cause error) {
 	cleanup, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_ = configstate.WithWriteTx(cleanup, s.db, func(q configstate.DBTX) error {
+	_ = s.withWriteTx(cleanup, func(q configstate.DBTX) error {
 		state := "failed"
 		var controlled Error
-		if errors.As(cause, &controlled) {
+		if errors.As(cause, &controlled) || Code(cause) != string(ErrUnavailable) {
 			state = "rejected"
 		}
 		reason := Code(cause)
@@ -359,7 +380,7 @@ func (s *Service) Operation(ctx context.Context, tokenID string, in OperationReq
 		return nil, e
 	}
 	var out *OperationResult
-	e = configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	e = s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		t, e := s.locks(ctx, q, tokenID, g)
 		if e != nil {
 			return e
@@ -397,7 +418,7 @@ func (s *Service) Operation(ctx context.Context, tokenID string, in OperationReq
 // FencePending is an explicit browser-admin recovery action, never an automatic
 // retry. A delayed original executor must fail its state/owner check afterwards.
 func (s *Service) FencePending(ctx context.Context, adminID, operationID string) error {
-	return configstate.WithWriteTx(ctx, s.db, func(q configstate.DBTX) error {
+	return s.withWriteTx(ctx, func(q configstate.DBTX) error {
 		if e := configstate.LockEpochs(ctx, q, s.db, configstate.EpochPolicy, configstate.EpochSecrets, configstate.EpochExecutor); e != nil {
 			return e
 		}
@@ -407,6 +428,9 @@ func (s *Service) FencePending(ctx context.Context, adminID, operationID string)
 		x, e := s.readOperation(ctx, q, `id=?`, false, operationID)
 		if e != nil {
 			return ErrForbidden
+		}
+		if e = s.configurationApproval(ctx, q, adminID, x.project, nil); e != nil {
+			return e
 		}
 		if _, e = configstate.LockProject(ctx, q, s.db, x.project); e != nil {
 			return e

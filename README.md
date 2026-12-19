@@ -10,6 +10,8 @@ one tool replacing the "CI + Ansible/Kamal + Portainer" trio.
 [![CI](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml/badge.svg)](https://github.com/huangchengsir/pipewright/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[Website](https://huangchengsir.github.io/pipewright/) · [Quick start](https://huangchengsir.github.io/pipewright/docs/#quickstart)
+
 English | [简体中文](README.zh-CN.md)
 
 </div>
@@ -68,8 +70,8 @@ It has since grown past that trio: publishing a deployed service on an HTTPS dom
 - **🖥 Server & container ops** — multi-host status overview (CPU/memory/disk) plus time-series trend charts · container/image/Stacks/volume/network management · container create/inspect/prune · live + historical service logs · live stats · interactive container terminal · web ops terminal (host shell, full copy-paste/signal support) · configurable anomaly detection that runs on a timer, dedupes by cooldown, and routes alerts to your notification channels.
 - **🤖 AI assist (optional, fully degradable)** — bring your own Claude / OpenAI / Ollama endpoint (API key encrypted in the vault). Automatic root-cause diagnosis when a build or deploy fails, with a 👍/👎 feedback loop and accuracy stats · repo analysis → generated pipeline draft · success-vs-failure commit diff · script risk annotation · natural-language→shell assistant and container diagnosis in the ops terminal. The core CI/CD path never depends on any of it (NFR-10).
 - **📈 Metrics** — the four DORA metrics (deployment frequency / lead time for changes / change failure rate / mean time to restore) out of the box, with Elite/High/Medium/Low performance bands.
-- **🧹 Housekeeping & platform** — configurable run-data retention sweeper (off by default; never touches in-flight runs) · SQLite (pure Go) or MySQL · 8 UI languages (zh-CN / zh-TW / en / ja / ko / de / fr / es) including server-side localization of API error messages.
-- **🔄 Update check + one-click self-update** — Settings → System checks GitHub for the latest release with semantic comparison; binary deployments can **auto-update with one click** from the UI (download + checksum verification + atomic replace + self-restart), while Docker deployments get the exact upgrade command.
+- **🧹 Housekeeping & platform** — configurable run-data retention sweeper (off by default; never touches in-flight runs) · SQLite (pure Go), MySQL, PostgreSQL, SQL Server, or a private DM8 build · 8 UI languages (zh-CN / zh-TW / en / ja / ko / de / fr / es) including server-side localization of API error messages.
+- **🔄 Update check + one-click self-update** — Settings → System checks the explicitly selected GitHub or configured Gitee source for the latest release with semantic comparison; binary deployments can **auto-update with one click** from the UI (download + checksum verification + atomic replace + self-restart), while Docker deployments get the exact upgrade command.
 
 > Security is non-negotiable: credentials stored as ciphertext only, commands arrayified against injection, outbound SSRF locked down, logs redacted.
 
@@ -81,7 +83,7 @@ Pick any of three form factors. The platform itself is a single static binary wi
 
 ### ① One-click script (Linux / macOS)
 
-Downloads the static binary for your platform from GitHub Releases and installs it to `/usr/local/bin` (with checksum verification + Docker detection):
+Downloads the static binary for your platform from GitHub Releases by default and installs it to `/usr/local/bin` (with checksum verification + Docker detection). `SOURCE=gitee` explicitly selects a configured official Gitee mirror; sources are never switched silently:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/huangchengsir/pipewright/master/install.sh | sh
@@ -108,6 +110,23 @@ SETUP_SERVICE=1 PIPEWRIGHT_DB_DRIVER=mysql \
   PIPEWRIGHT_DB_DSN='user:pw@tcp(host:3306)/pipewright?parseTime=true&charset=utf8mb4' \
   sh -c "$(curl -fsSL https://raw.githubusercontent.com/huangchengsir/pipewright/master/install.sh)"
 ```
+
+**Gitee binary source (opt-in):** obtain the same `install.sh` from the project's trusted source or a verified code mirror. Gitee installation additionally requires Python 3.9+ for strict release/JSON validation; GitHub installation keeps its original dependencies.
+
+```sh
+# Set this to the public mirror prepared by the Pipewright maintainer.
+# Do not substitute an arbitrary third-party download URL.
+SOURCE=gitee PIPEWRIGHT_GITEE_RELEASE_REPO=owner/pipewright VERSION=vX.Y.Z \
+  sh ./install.sh
+```
+
+A Gitee release is installable only after all six original platform archives,
+`checksums.txt`, and the final `pipewright-release.json` completion marker have
+been published consistently. An unavailable or partially synchronized mirror
+fails safely without changing the installed program. The installer does not
+create a mirror, obtain credentials, query geography, or fall back across sources.
+For a newly created systemd service, the configured mirror repository and initial
+Gitee source choice are written to the environment file; an existing environment file is preserved.
 
 > Windows users: download the `.zip` from [Releases](https://github.com/huangchengsir/pipewright/releases).
 
@@ -136,6 +155,14 @@ docker run -d -p 8080:8080 -v pipewright-data:/data \
   ghcr.io/huangchengsir/pipewright:latest
 ```
 
+### Process log language
+
+Pipewright's own startup and background-worker messages use English by default, or Simplified Chinese for a Chinese locale. The language is captured once when the process starts; restart after changing its environment. Web UI/API language selection remains independent and still supports all eight UI languages.
+
+The first non-empty `LC_ALL`, `LC_MESSAGES`, then `LANG` selects the message locale. An unset locale, `C`, `POSIX`, or `C.<encoding>` (including `C.UTF-8`) uses English and ignores `LANGUAGE`. With another valid locale, `LANGUAGE` can specify a colon-separated preference list over `en` and `zh` (for example, `LANG=en_US.UTF-8 LANGUAGE=zh_CN:en`). Unsupported or malformed preferences fall back to English. Chinese regions, encodings and modifiers select the existing Simplified Chinese messages; output remains UTF-8.
+
+This applies to Pipewright-owned process message templates. Opaque diagnostic values, underlying errors, pipeline scripts and Git/SSH/Docker output retain their original text. Control characters in process messages are escaped so a value cannot forge another log line.
+
 ### Build from source
 
 ```bash
@@ -145,10 +172,63 @@ make build          # frontend build → go:embed → single static binary ./pip
 
 ### Updating
 
-Open **Settings → System** and click "Check for updates" to query the latest release; when a new version is available:
+Open **Settings → System**, choose the release source, and click "Check for updates".
+GitHub remains the default. Gitee is available only when the instance operator
+sets `PIPEWRIGHT_GITEE_RELEASE_REPO=owner/repository` to the maintainer's public
+mirror; changing a source does not make an incomplete mirror usable. A saved
+source choice applies to new checks and tasks. Gitee checks completely paginate the
+release list and select the highest stable semantic version, so backfilling an old
+release cannot downgrade the offered version. An incomplete page scan or incomplete
+highest stable release fails instead of silently selecting an older version.
+An interrupted task stays bound
+to its original source, repository, version and SHA256, including after restart.
+When a new version is available:
 
 - **Binary deployment**: click "Update now" to auto-download the new version + verify checksum + replace + restart (requires write permission to the binary file; installing to `$HOME/.local/bin` avoids sudo, and a root systemd service installed via `SETUP_SERVICE=1` also satisfies this).
 - **Docker deployment**: the container doesn't replace its own image; follow the prompt to run `docker compose pull && docker compose up -d` on the host (the data volume is preserved).
+
+### Maintaining the official Gitee release mirror
+
+This is an optional maintainer workflow, not a requirement for GitHub installs:
+
+1. Prepare a public Gitee repository. The sync script copies only the selected
+   already-published GitHub tag and its reachable Git objects into a temporary bare
+   repository, verifies the full commit, and pushes that single missing tag without
+   force. Existing tags must resolve to the same commit; branches are never changed.
+   Initial empty/private repository setup and publication are a separate operator step.
+2. Set the GitHub repository variable `GITEE_RELEASE_REPO` to its `owner/repo`
+   and the repository secret `GITEE_RELEASE_TOKEN` with permission to push tags,
+   manage its Releases/attachments, and read the token account's profile (`user_info`)
+   to obtain the correct HTTPS Git username. Never put the token in the product settings, a URL,
+   source files, logs, or a support conversation.
+3. After the normal `release` workflow succeeds, `gitee-release-mirror` copies
+   the exact original stable Release assets. It can also be explicitly dispatched
+   for an existing `vX.Y.Z` tag. Mirror jobs are serialized with up to 100 pending
+   runs (`queue: max`), retaining earlier pending releases within that bound.
+   No packages are rebuilt or new source versions
+   created; the exact selected published Git tag is copied only when missing.
+   No repositories/branches are created, and Docker/GHCR images are not mirrored.
+4. Synchronization verifies the original GitHub asset digests, stages a Gitee
+   prerelease, anonymously reads back all six packages and the original checksum
+   file, uploads the completion marker last, then publishes the stable mirror.
+   The script never overwrites mismatching remote files or an incomplete already
+   published mirror. Git credentials exist only in a scoped in-memory HTTP header
+   of the push subprocess; URL/argv, credential helpers and Git trace logs contain
+   no token. Git and Python 3.9+ must be available (both are included on the workflow
+   runner). After an uncertain push or upload, inspect the remote state and explicitly
+   rerun the same tag; the script reads identities first and reuses matching content.
+5. Verify the completed public mirror before configuring users' instances.
+   Plan account capacity and a documented version-retention policy separately;
+   this workflow never deletes old Releases or attachments automatically.
+
+A completion marker and checksums provide release completeness and byte-integrity
+checks under the selected source's trust. They are not independent cryptographic
+signatures or cross-source authentication. Gitee may restart a download from zero
+when its CDN does not supply a usable ETag or honor Range requests.
+
+### Kubernetes deployment
+
+The v2 node supports digest-pinned image updates, YAML, Helm 4.3.1 and progressive releases through local Linux Docker or a pinned SSH executor. Exact resource grants, frozen inputs, human approval, workload/Pod/container checks and explicit probes govern execution; uncertain writes are never automatically replayed. Assemble a verified v2 tool image in your existing registry as described in the [release suite guide](docs/kubernetes-release-suite.md). Existing v1 nodes keep the [legacy image update behavior](docs/kubernetes-deploy.md). [MCP configuration](docs/mcp.md#kubernetes-configuration-tools) uses explicit new grants and human review.
 
 ### Configuration (environment variables)
 
@@ -161,10 +241,14 @@ A normal install only needs the first two (plus `PIPEWRIGHT_PUBLIC_URL` if you r
 | `PIPEWRIGHT_ADMIN_PASSWORD` | Admin password on first launch | none (must be set) |
 | `PIPEWRIGHT_MASTER_KEY` | Credential vault master key (base64-encoded 32 bytes); or use `PIPEWRIGHT_MASTER_KEY_FILE` to point to a file | vault disabled if unset |
 | `PIPEWRIGHT_ADDR` | HTTP listen address | `:8080` |
+| `PIPEWRIGHT_OPS_CHAT_MODELS` | Optional comma-separated list of up to 31 additional model IDs for the AI operations assistant. All use the AI endpoint and credentials configured in Settings. Changes take effect after restart | configured default model only |
+| `PIPEWRIGHT_DATA_DIR` | Persistent process-identity directory for Kubernetes restart recovery; keep it stable across restarts | `.pipewright` |
 | `PIPEWRIGHT_PUBLIC_URL` | Externally reachable base URL (e.g. `https://ci.example.com`). Required for webhook callbacks, OAuth redirects, signed approval links in notifications, and PR status links | none |
 | `PIPEWRIGHT_ADMIN_USERNAME` | Admin username on first launch | `admin` |
 | `PIPEWRIGHT_TRUST_PROXY` | Trust the first `X-Forwarded-For` hop as the audit client IP (`1`/`true`/`yes`/`on`). Leave off unless a trusted reverse proxy sits in front — otherwise anyone can forge audit source IPs | off |
 | `PIPEWRIGHT_RELEASE_REPO` | GitHub repo queried for update checks (change it for a fork) | `huangchengsir/pipewright` |
+| `PIPEWRIGHT_GITEE_RELEASE_REPO` | Explicit public Gitee release mirror (`owner/repository`); enables the Gitee source | unavailable when unset |
+| `PIPEWRIGHT_UPDATE_SOURCE` | Initial release source (`github` or `gitee`); applies only before an administrator saves a source preference; Gitee also requires its repository | `github` |
 | `PIPEWRIGHT_RUNTIME` | Set `docker` to declare a container deployment (affects self-update mode); otherwise auto-detected via `/.dockerenv` | auto-detect |
 | `PIPEWRIGHT_AUDIT_SINK` | Remote audit sink: an `http(s)://` endpoint, or any other value as a second local JSON Lines file path. Keeps audit records complete even if the local DB is wiped | none |
 
@@ -180,11 +264,13 @@ are stored only in the encrypted credential vault.
 
 **Database**
 
+See [database deployment and migration](docs/database-migration.md) for connection formats, the maintenance workflow, recovery, and version coverage. DM8 uses a [user-supplied official driver](docs/database-dm-build.md); standard release binaries do not include it.
+
 | Variable | Description | Default |
 |---|---|---|
-| `PIPEWRIGHT_DB_DRIVER` | Database driver: `sqlite` or `mysql` | `sqlite` |
+| `PIPEWRIGHT_DB_DRIVER` | `sqlite`, `mysql`, `postgres`, `sqlserver`, or `dm` (private driver build) | `sqlite` |
 | `PIPEWRIGHT_DB` | SQLite database path (when driver=sqlite) | `pipewright.db` |
-| `PIPEWRIGHT_DB_DSN` | MySQL DSN (required when driver=mysql) | none |
+| `PIPEWRIGHT_DB_DSN` | Driver connection string; required for server databases | none |
 
 **Runs & builds**
 
@@ -201,6 +287,17 @@ are stored only in the encrypted credential vault.
 | `PIPEWRIGHT_NO_IMAGE_GC` | `1` keeps built images instead of garbage-collecting them | off |
 | `PIPEWRIGHT_PAC_RUNTIME` | `1` forces pipeline-as-code on for **all** projects, ignoring the per-project toggle | off |
 | `PIPEWRIGHT_CHAIN_MAX_DEPTH` | Max pipeline-chaining depth (hard stop against runaway chains) | `5` |
+
+#### Gitea on the same machine
+
+For a native deployment with Pipewright and Gitea on the same machine, set these variables in the Pipewright service environment and restart Pipewright:
+
+    PIPEWRIGHT_LOCAL_GITEA_ORIGIN=http://localhost:3000
+    PIPEWRIGHT_LOCAL_GITEA_REPOS=team/demo.git,team/tools.git
+
+Use the exact clone URL in the project (for example, http://localhost:3000/team/demo.git). Register one HTTP(S) loopback origin and a comma-separated list of repositories in owner/repo.git format. The origin must point to a listener reachable via loopback from the Pipewright process. For an IPv6-only listener, use [::1] in both the configured origin and clone URL. HTTPS requires a certificate trusted by the Pipewright host and valid for the configured hostname or IP.
+
+Select an existing Git credential in the project for private repositories. Use the Gitea account name with a read-only token. Keep the two variables unset to leave local Gitea access disabled. After changing the list, restart Pipewright for the change to apply. Local Git reads require the registered address, including when repository caching is enabled.
 
 Maven script/toolchain builds with an enabled `.m2/repository` (or `.m2`) cache use the workspace repository, even with a script subdirectory. Explicit repository options win; empty/disabled cache settings leave commands unchanged. This does not configure Maven inside Dockerfile builds. See [build cache configuration](docs/build-cache.md).
 
@@ -290,6 +387,38 @@ stages:
 ```
 
 > You can also force pipeline-as-code on for **all projects** (ignoring the per-project toggle) via the global env var `PIPEWRIGHT_PAC_RUNTIME=1`, for back-compat / power users.
+
+### Git context in scripts
+
+For eligible graphs using the real DAG executor, the source stage's `git_source` confirms and binds the commit actually checked out. Downstream scripts can read these variables in `commands` through the shell:
+
+- `PIPELINE_ID`: the current pipeline run ID; a retry that creates a new run uses a new ID.
+- `DATETIME`: the current run's creation time in UTC, formatted as `yyyy-MM-dd HH:mm:ss`.
+- `TIMESTAMP`: the same creation time as a Unix timestamp in seconds.
+- `CI_COMMIT_TITLE`: the first line of the checked-out commit's message.
+- `CI_COMMIT_AUTHOR`: the checked-out commit's author name, without the email address.
+- `CI_COMMIT_SOURCE`: the repository URL with user information, query parameters, and the fragment removed.
+- `CI_COMMIT_SHA`: the full commit SHA.
+- `CI_COMMIT_ID`: the first seven characters of the SHA. Use this name for the system-provided short SHA; `CI_COMMIT_SHORT_SHA` is not a system variable.
+- `CI_COMMIT_REF_NAME`: the branch selected for the run; falls back to the project default branch, and may be empty if neither is specified.
+
+For example, in a downstream `script` job:
+
+```yaml
+script:
+  image: alpine:3
+  commands:
+    - |
+      printf 'run=%s time=%s timestamp=%s\n' "$PIPELINE_ID" "$DATETIME" "$TIMESTAMP"
+      printf 'source=%s ref=%s sha=%s short=%s\n' "$CI_COMMIT_SOURCE" "$CI_COMMIT_REF_NAME" "$CI_COMMIT_SHA" "$CI_COMMIT_ID"
+      printf 'title=%s author=%s\n' "$CI_COMMIT_TITLE" "$CI_COMMIT_AUTHOR"
+```
+
+User-defined variables cannot override these system variables when automatic Git context is enabled. Run ID and creation time remain consistent across nodes in one run. Git metadata comes from the commit confirmed by the source stage, and retries read metadata from the originally bound SHA. Later workspaces check out that SHA; source resolution, persistence, metadata, or checkout verification failures block downstream execution without switching to compatibility mode.
+
+Eligibility is checked before execution against the expanded graph, or the frozen graph on retry: exactly one source stage with one `git_source`, no source dependencies, approval gate, allow failure, sidecar services, or post steps, and every other stage depending on the source directly or indirectly. When no stages specify `needs`, the existing sequential dependencies apply. Other graphs run in **Git context compatibility mode** with their existing DAG behavior, including source gates/post/services, multiple jobs, source matrices, and independent branches. They receive one compatibility notice after the execution plan is recorded; automatic Git context and its variable contract are unavailable for those graphs. The runner and graph are unchanged. Kubernetes preparation, approvals, and retry authorization snapshots remain in effect in both modes. The legacy fixed pipeline does not provide the new variable contract. Remote runners retain their existing limitations on post steps and output-variable collection.
+
+Variables are expanded by the shell inside the script container, not substituted into arbitrary YAML fields. The `push_image` field's `${COMMIT_SHA}` remains a tag-specific template. PAC currently reads the YAML by branch before the source node confirms the commit; if the branch changes in between, the two are not guaranteed to reference the same commit. Node-level `script.env` can be parsed but is not yet consumed by the script executor; use platform variables or assignments in the script instead.
 
 ## Tech Stack
 

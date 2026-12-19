@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/maintenance"
+	"github.com/huangchengsir/pipewright/internal/releasesource"
 	"os"
 	"path/filepath"
 )
@@ -12,11 +13,21 @@ import (
 func (s *Service) work(t Task) {
 	ctx, cancel := context.WithTimeout(s.ctx, s.opts.TotalTimeout)
 	defer cancel()
+	if s.RequiresPrivateBuild() {
+		_ = s.finish(ctx, &t, "failed", "private_driver_build")
+		return
+	}
 	if e := s.transition(&t, "checking", ""); e != nil {
 		return
 	}
 	if t.SHA256 == "" {
-		sum, e := s.checksum(ctx, t)
+		var sum string
+		var e error
+		if t.Source == releasesource.Gitee {
+			sum, e = s.giteeChecksum(ctx, &t)
+		} else {
+			sum, e = s.checksum(ctx, t)
+		}
 		if e != nil {
 			s.transition(&t, "interrupted", "checksum_unavailable")
 			return
@@ -79,6 +90,10 @@ func (s *Service) work(t Task) {
 	}
 	if e = os.Chmod(filepath.Join(s.opts.Directory, binary), 0755); e != nil {
 		s.transition(&t, "unknown", "installation_not_confirmed")
+		return
+	}
+	if s.RequiresPrivateBuild() {
+		_ = s.finish(ctx, &t, "failed", "private_driver_build")
 		return
 	}
 	if e = s.opts.Install(filepath.Join(s.opts.Directory, binary), s.opts.Executable); e != nil {

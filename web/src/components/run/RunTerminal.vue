@@ -19,7 +19,10 @@
 -->
 <script setup lang="ts">
 import { ref, computed, shallowRef, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import {useIdentityRequestScope} from '../../composables/useAuthorizedRequestScope'
 import { findLogMatches, highlightLogLine } from './logSearch'
+import { kubePreparationDiagnostic } from '../../utils/kubernetesDiagnostic'
+import { kubeLogEvidence, kubeLogPhase, type KubePhase } from '../kubernetes/kubernetesEvidence'
 import { useI18n } from 'vue-i18n'
 import {
   getRunLogs,
@@ -35,7 +38,11 @@ const props = defineProps<{
   live: boolean
   /** 仅显示该步骤序号(stepOrdinal)的日志;null/undefined = 全部步骤。点步骤详情切换。 */
   filterOrdinal?: number | null
+  kubernetesPhase?: KubePhase
+  compactTools?: boolean
 }>()
+
+const emit = defineEmits<{ kubernetesPhases: [texts: string[]] }>()
 
 // ─── log buffer: seq-keyed, ascending ─────────────────────────────────────────
 // Map keeps insertion cheap and de-dupes by seq; we re-derive a sorted array
@@ -75,6 +82,7 @@ function stopSse(): void {
 }
 
 async function bootstrap(): Promise<void> {
+  if(!scope.active())return
   const gen = ++generation; const id = props.runId; const live = props.live
   loadState.value = 'loading'
   loadError.value = ''
@@ -86,24 +94,25 @@ async function bootstrap(): Promise<void> {
     // which does not carry logs; so we also seed once from getRunLogs to be
     // robust to a missed replay, relying on seq de-dup to avoid duplicates.
     try {
-      const initial = await getRunLogs(id, 0)
-      if (gen !== generation || disposed) return
+      const initial = await scope.run(()=>getRunLogs(id,0,scope.requestOptions))
+      if (!scope.active()||gen !== generation || disposed) return
       ingest(initial.lines)
     } catch {
       // Non-fatal: SSE replay will still deliver history. Swallow silently.
     }
-    if (gen !== generation || disposed) return
+    if (!scope.active()||gen !== generation || disposed) return
     loadState.value = 'streaming'
     cleanupSse = subscribeRunEvents(id, {
       // status/step are owned by the parent view; here we only consume logs.
+      onAuthorizationError(error){void scope.run(()=>Promise.reject(error)).catch(()=>undefined)},
       onStatus() {},
       onStep() {},
       onLog(line) {
-        if (gen !== generation || disposed) return
+        if (!scope.active()||gen !== generation || disposed) return
         ingest([line])
         scheduleAutoScroll()
       },
-    })
+    },scope.requestOptions)
   } else {
     // Terminal mode: one-shot full historical replay, read-only.
     try {
@@ -111,8 +120,8 @@ async function bootstrap(): Promise<void> {
       // Drain pages until complete (logs endpoint paginates large logs).
       // Guard against a non-advancing cursor to avoid an infinite loop.
       for (let guard = 0; guard < 10_000; guard++) {
-        const page = await getRunLogs(id, sinceSeq)
-        if (gen !== generation || disposed) return
+        const page = await scope.run(()=>getRunLogs(id,sinceSeq,scope.requestOptions))
+        if (!scope.active()||gen !== generation || disposed) return
         ingest(page.lines)
         if (page.complete || page.nextSeq <= sinceSeq) break
         if (page.lines.length === 0) break
@@ -121,13 +130,14 @@ async function bootstrap(): Promise<void> {
       loadState.value = 'done'
       scheduleAutoScroll()
     } catch (err) {
-      if (gen !== generation || disposed) return
+      if (!scope.active()||gen !== generation || disposed) return
       loadError.value = err instanceof Error ? err.message : t('run.logLoadFailed')
       loadState.value = 'error'
     }
   }
 }
 
+const scope=useIdentityRequestScope(()=>{disposed=true;generation++;stopSse();bySeq.clear();lines.value=[];loadError.value='';loadState.value='done';resetLogView()})
 onMounted(bootstrap)
 onUnmounted(() => { disposed = true; generation++; stopSse() })
 
@@ -180,11 +190,25 @@ function jumpToBottom(): void {
 }
 
 // 仅展示当前所选步骤的日志(filterOrdinal 为 null = 全部)。
-const visibleLines = computed(() =>
+const nodeLines = computed(() =>
   props.filterOrdinal == null
     ? lines.value
     : lines.value.filter((l) => l.stepOrdinal === props.filterOrdinal),
 )
+watch(nodeLines, value => emit('kubernetesPhases', value.map(line=>line.text).filter(text=>text.startsWith('kubernetes '))), { immediate:true })
+const visibleLines = computed(() => {
+ if(!props.kubernetesPhase) return nodeLines.value.map(line => ({...line, text:kubePreparationDiagnostic(line.text,t) ?? line.text}))
+ const selected=props.kubernetesPhase
+ return nodeLines.value.filter(line=>kubeLogPhase(line.text)===selected || selected==='preflight' && line.text.startsWith('kubernetes preparation:')).map(line=>{
+  const diagnostic=kubePreparationDiagnostic(line.text,t)
+  if(diagnostic!==undefined) return {...line,text:diagnostic}
+  const entry=kubeLogEvidence(line.text)
+  const text=entry?.code ? t('kubernetes.phaseCode.'+entry.code) : entry?.kind && entry.state
+    ? t('kubernetes.release.healthObservation',{kind:entry.kind,state:t('kubernetes.release.states.'+entry.state)})
+    : t('kubernetes.notRecordedHint')
+  return {...line,text}
+ })
+})
 const hasLines = computed(() => visibleLines.value.length > 0)
 const showFollowButton = computed(() => !stickToBottom.value && hasLines.value)
 
@@ -269,6 +293,7 @@ function changeChunk(delta: number): void {
   });
 }
 function selectLine(seq: number, shift: boolean): void {
+  if (!scope.active() || !visibleLines.value.some((line) => line.seq === seq)) return;
   if (shift && selectedStart.value) selectedEnd.value = String(seq);
   else {
     selectedStart.value = String(seq);
@@ -285,6 +310,7 @@ function selected(seq: number): boolean {
   );
 }
 async function copyExcerpt(): Promise<void> {
+  if (!scope.active()) return;
   const generation = ++copyGeneration;
   copyMessage.value = "";
   manualCopy.value = "";
@@ -322,21 +348,19 @@ async function copyExcerpt(): Promise<void> {
     manualCopyEl.value?.select();
   }
 }
-watch(
-  () => [props.runId, props.filterOrdinal] as const,
-  () => {
-    copyGeneration++;
-    searchQuery.value = "";
-    selectedStart.value = "";
-    selectedEnd.value = "";
-    manualCopy.value = "";
-    copyMessage.value = "";
-    windowStart.value = 0;
-    activeHit.value = -1;
-    activeSeq.value = null;
-    stickToBottom.value = true;
-  },
-);
+function resetLogView(): void {
+  copyGeneration++;
+  searchQuery.value = "";
+  selectedStart.value = "";
+  selectedEnd.value = "";
+  manualCopy.value = "";
+  copyMessage.value = "";
+  windowStart.value = 0;
+  activeHit.value = -1;
+  activeSeq.value = null;
+  stickToBottom.value = true;
+}
+watch(() => [props.runId, props.filterOrdinal, props.kubernetesPhase] as const, resetLogView);
 watch(
   () => visibleLines.value.length,
   (length) => {
@@ -430,30 +454,33 @@ function lineKey(line: RunLogLine): number {
     </div>
     <p v-if="searchResult.queryTooLong" class="term-search-limit" role="status">{{ t('runExperience.queryTooLong', { n: 200 }) }}</p>
     <p v-else-if="searchResult.truncated" class="term-search-limit" role="status">{{ t('runExperience.hitsLimited', { n: hits.length }) }}</p>
-    <div class="term-tools term-excerpt">
-      <label
-        >{{ t("runExperience.fromSeq")
-        }}<input
-          v-model="selectedStart"
-          type="number"
-          min="1"
-          :aria-label="t('runExperience.fromSeq')"
-      /></label>
-      <label
-        >{{ t("runExperience.toSeq")
-        }}<input
-          v-model="selectedEnd"
-          type="number"
-          min="1"
-          :aria-label="t('runExperience.toSeq')"
-      /></label>
-      <button type="button" @click="copyExcerpt">
-        {{ t("runExperience.copyExcerpt") }}
-      </button>
-      <span v-if="copyMessage" class="term-copy-status" role="status">{{
-        copyMessage
-      }}</span>
-    </div>
+    <component :is="props.compactTools ? 'details' : 'div'" class="term-excerpt-disclosure">
+      <summary v-if="props.compactTools">{{ t("runExperience.copyExcerpt") }}</summary>
+      <div class="term-tools term-excerpt">
+        <label
+          >{{ t("runExperience.fromSeq")
+          }}<input
+            v-model="selectedStart"
+            type="number"
+            min="1"
+            :aria-label="t('runExperience.fromSeq')"
+        /></label>
+        <label
+          >{{ t("runExperience.toSeq")
+          }}<input
+            v-model="selectedEnd"
+            type="number"
+            min="1"
+            :aria-label="t('runExperience.toSeq')"
+        /></label>
+        <button type="button" @click="copyExcerpt">
+          {{ t("runExperience.copyExcerpt") }}
+        </button>
+        <span v-if="copyMessage" class="term-copy-status" role="status">{{
+          copyMessage
+        }}</span>
+      </div>
+    </component>
     <textarea
       v-if="manualCopy"
       ref="manualCopyEl"
@@ -510,7 +537,8 @@ function lineKey(line: RunLogLine): number {
 
       <!-- Empty -->
       <div v-else-if="!hasLines" class="term-state mono">
-        <template v-if="props.live">{{ t("run.waitingLog") }}</template>
+        <template v-if="props.kubernetesPhase">{{ t("kubernetes.release.noPhaseEvents") }}</template>
+        <template v-else-if="props.live">{{ t("run.waitingLog") }}</template>
         <template v-else>{{ t("run.noLogRecords") }}</template>
       </div>
 
@@ -867,6 +895,17 @@ function lineKey(line: RunLogLine): number {
 .term-hits {
   font-variant-numeric: tabular-nums;
 }
+.term-excerpt-disclosure summary {
+  display: list-item;
+  min-height: 44px;
+  align-content: center;
+  padding: 0 10px;
+  border-bottom: 1px solid #2b3039;
+  color: #c3c9d2;
+  background: #111318;
+  cursor: pointer;
+  font-size: 12px;
+}
 .term-excerpt label {
   display: flex;
   align-items: center;
@@ -942,6 +981,7 @@ function lineKey(line: RunLogLine): number {
     font-size: 16px;
   }
   .term-tools button {
+    min-width: 44px;
     min-height: 44px;
   }
   .term-excerpt label {
@@ -954,6 +994,12 @@ function lineKey(line: RunLogLine): number {
   }
 }
 
+@media (pointer: coarse) {
+  .term-tools button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 @container (max-width:300px) {
   .term-hits { flex: 0 0 auto; white-space: nowrap; }
   .term-action { padding-inline: 6px; }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/store"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"time"
 )
 
@@ -195,6 +197,9 @@ type ReconcileResult struct {
 
 // Reconcile observes existing resources only. It never creates, kills or deletes.
 func (s *Service) Reconcile(ctx context.Context, id string) (*ReconcileResult, error) {
+	if err := tenancy.Check(ctx, s.db, "run.retry", "run", id); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out := &ReconcileResult{Reasons: []Reason{}}
@@ -261,7 +266,7 @@ func (s *Service) Reconcile(ctx context.Context, id string) (*ReconcileResult, e
 		}
 		for _, r := range resources {
 			if verified[r.ID] {
-				if _, err := q.ExecContext(tx, "UPDATE run_retry_resources SET state='drained',updated_at=? WHERE id=? AND ciphertext=?", time.Now().UnixMilli(), r.ID, r.cipher); err != nil {
+				if _, err := q.ExecContext(tx, "UPDATE run_retry_resources SET state='drained',updated_at=? WHERE id=? AND "+store.BlobEqual(store.DialectOf(s.db), "ciphertext"), time.Now().UnixMilli(), r.ID, r.cipher); err != nil {
 					return err
 				}
 			}

@@ -1,3 +1,9 @@
+import {createPinia,setActivePinia} from 'pinia'
+import {useSessionStore} from '../stores/session'
+import {usePermissionStore} from '../stores/permissions'
+import {access} from '../api/access'
+vi.mock('../api/access',()=>({access:{decisions:vi.fn()}}))
+beforeEach(()=>{setActivePinia(createPinia());useSessionStore().user={username:'admin',multiTenant:false}})
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -6,8 +12,8 @@ import RunDetail from './RunDetail.vue'
 import type { RunDetail as RunDTO, RunStatus } from '../api/runs'
 import { retryContext, retryPlan } from '../test/runRetryFixtures'
 import { HttpError } from '../api/http'
-const api = vi.hoisted(() => ({ get: vi.fn(), subscribe: vi.fn(), approvals: vi.fn(), context: vi.fn(), attempts: vi.fn(), plan: vi.fn(), request: vi.fn() }))
-vi.mock('../api/runs', async original => ({ ...(await original<typeof import('../api/runs')>()), getRun: api.get, subscribeRunEvents: api.subscribe, listApprovals: api.approvals }))
+const api = vi.hoisted(() => ({ get: vi.fn(), subscribe: vi.fn(), approvals: vi.fn(), context: vi.fn(), attempts: vi.fn(), plan: vi.fn(), request: vi.fn(), approve:vi.fn(),reject:vi.fn() }))
+vi.mock('../api/runs', async original => ({ ...(await original<typeof import('../api/runs')>()), getRun: api.get, subscribeRunEvents: api.subscribe, listApprovals: api.approvals,approveStage:api.approve,rejectStage:api.reject }))
 vi.mock('../api/runRetry', async original => ({ ...(await original<typeof import('../api/runRetry')>()), getRetryContext: api.context, getRetryAttempts: api.attempts, getRetryPlan: api.plan, getRetryRequest: api.request }))
 const Dag = defineComponent({ props: ['projectId', 'steps', 'runStatus', 'recovery'], emits: ['retry', 'logs'], template: '<div><button class="dag-retry" @click="$emit(\'retry\', [\'b\'])">Retry {{runStatus}}</button><button class="dag-logs" @click="$emit(\'logs\', [\'a\', \'b\'], \'Original build\')">Logs</button></div>' })
 const Terminal = defineComponent({ props: ['runId', 'live', 'filterOrdinal'], template: '<div class="test-terminal">{{runId}}/{{filterOrdinal}}</div>' })
@@ -18,12 +24,27 @@ function run(id: string, status: RunStatus = 'running'): RunDTO {
   return { id, projectId: 'project', projectName: `${id} project`, status, trigger: { type: 'manual', branch: 'main', commit: 'a'.repeat(40), actor: 'operator' }, steps: [{ id: `step-${id}`, name: `${id} task`, status: 'running', startedAt: null, finishedAt: null, durationMs: null }], createdAt: '2026-10-28T00:00:00Z', startedAt: null, finishedAt: null, durationMs: null, specSource: 'stored', specSourceRef: '', specSourceFile: '', specSourceFallback: '', artifacts: [], targets: null, diagnosis: null }
 }
 async function render(path = '/runs/root') {
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/runs/:id', name: 'run-detail', component: RunDetail }, { path: '/runs', name: 'runs', component: { template: '<div>Runs</div>' } }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/runs/:id', name: 'run-detail', component: RunDetail }, { path: '/runs', name: 'runs', component: { template: '<div>Runs</div>' } }, { path: '/projects/:id/pipeline', name: 'project-pipeline', component: { template: '<div>Pipeline</div>' } }] })
   await router.push(path); await router.isReady()
   const wrapper = mount(RouterView, { global: { plugins: [router], stubs } }); wrappers.push(wrapper); await flushPromises(); return { wrapper, router }
 }
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { resolve, promise } }
 describe('existing RunDetail recovery integration', () => {
+  it('requires every saved approval environment and removes both actions on revocation',async()=>{
+   useSessionStore().user={username:'employee',userId:'u',multiTenant:true};usePermissionStore().activeTeam='t';
+   let denied=true;
+   vi.mocked(access.decisions).mockImplementation(async(_team,queries)=>({userId:'u',teamId:'t',modeEpoch:1,revision:1,catalogVersion:1,allowed:queries.map(q=>q.action==='run.read'||(q.action==='release.approve'&&(!denied||q.environmentId==='test')))}));
+   api.get.mockResolvedValue(run('root','waiting_approval'));
+   api.approvals.mockResolvedValue({items:[{stageId:'stage',stageName:'Release',status:'pending',accessAction:'release.approve',accessEnvironmentIds:['test','production']}]});
+   const {wrapper}=await render();await vi.advanceTimersByTimeAsync(40);await flushPromises();
+   expect(wrapper.find('.approval-btn--approve').exists()).toBe(false);expect(wrapper.find('.approval-btn--reject').exists()).toBe(false);
+   denied=false;usePermissionStore().invalidate();await vi.advanceTimersByTimeAsync(40);await flushPromises();
+   expect(wrapper.find('.approval-btn--approve').exists()).toBe(true);expect(wrapper.find('.approval-btn--reject').exists()).toBe(true);
+   denied=true;usePermissionStore().invalidate();await vi.advanceTimersByTimeAsync(40);await flushPromises();
+   expect(wrapper.find('.approval-btn--approve').exists()).toBe(false);expect(api.approve).not.toHaveBeenCalled();expect(api.reject).not.toHaveBeenCalled();
+  })
+
+  it('exposes cancel for a paused waiting_action frontier',async()=>{api.get.mockResolvedValue(run('root','waiting_action'));const {wrapper}=await render();expect(wrapper.findAll('button').some(b=>b.text()==='取消运行')).toBe(true)})
   it('opens node logs in the existing panel without requesting a retry plan', async () => {
     const original = run('root', 'failed'); original.steps = ['a', 'b'].map(id => ({ id: `step-${id}`, name: id, status: 'failed', startedAt: null, finishedAt: null, durationMs: null }))
     api.get.mockResolvedValue(original); const { wrapper, router } = await render()
@@ -37,6 +58,24 @@ describe('existing RunDetail recovery integration', () => {
 
   beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); localStorage.clear(); sessionStorage.clear(); stops.length = 0; api.get.mockImplementation(async (id: string) => run(id)); api.subscribe.mockImplementation(() => { const stop = vi.fn(); stops.push(stop); return stop }); api.approvals.mockResolvedValue({ items: [] }); api.context.mockImplementation(async (id: string) => retryContext({ attemptRunId: id, headAttemptId: id })); api.attempts.mockResolvedValue({ items: [], total: 0, page: 1 }); api.plan.mockResolvedValue(retryPlan()) })
   afterEach(() => { wrappers.forEach(w => w.unmount()); wrappers = []; vi.useRealTimers() })
+  it('links the stored configuration version selected for this run', async () => {
+    api.get.mockResolvedValue({ ...run('root', 'success'), historyVersionId: 'history-id' })
+    const { wrapper, router } = await render()
+    const href = router.resolve({ name: 'project-pipeline', params: { id: 'project' },
+      query: { tab: 'history', historyVersion: 'history-id' } }).href
+    expect(wrapper.findAll('a').some(a => a.attributes('href') === href)).toBe(true)
+  })
+  it('keeps repository configurations and missing recorded versions distinct', async () => {
+    api.get.mockImplementation(async (id: string) => id === 'root'
+      ? { ...run('root', 'success'), finishedAt: '2026-11-16T00:00:00Z' }
+      : { ...run(id, 'success'), specSource: 'repo', specSourceRef: 'a'.repeat(40),
+          specSourceFile: '.pipewright.yml', finishedAt: '2026-11-16T00:00:00Z' })
+    const { wrapper, router } = await render()
+    expect(wrapper.text()).toContain('历史版本未记录')
+    await router.push('/runs/repo'); await flushPromises()
+    expect(wrapper.text()).not.toContain('历史版本未记录')
+    expect(wrapper.text()).toContain('.pipewright.yml')
+  })
   it.each<RunStatus>(['running', 'queued', 'success', 'failed', 'partial_failed', 'rolled_back', 'waiting_approval'])('exposes a frozen node plan in the %s branch', async status => {
     api.get.mockResolvedValue(run('root', status)); const { wrapper } = await render()
     const dag = wrapper.findComponent(Dag); expect(dag.exists()).toBe(true); expect(dag.props('recovery').attemptRunId).toBe('root')

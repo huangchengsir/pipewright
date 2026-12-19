@@ -10,6 +10,8 @@ import (
 
 	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/pipeline"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 )
 
 type Error string
@@ -41,6 +43,12 @@ const (
 
 // Code returns only a controlled code; raw SQL and parser diagnostics stay local.
 func Code(err error) string {
+	if errors.Is(err, tenancy.ErrForbidden) {
+		return string(ErrForbidden)
+	}
+	if errors.Is(err, tenancy.ErrConflict) {
+		return string(ErrConflict)
+	}
 	var e Error
 	if errors.As(err, &e) {
 		return string(e)
@@ -54,10 +62,18 @@ type RuntimeInfo struct {
 	Available    bool   `json:"-"`
 	PACOverride  bool   `json:"-"`
 }
+type KubernetesConfigs interface {
+	PrepareReleaseDraftConfig(context.Context, string, string, map[string]any) (map[string]any, error)
+	ReleaseDraftConfig(context.Context, string, string, string) (map[string]any, error)
+	ReleaseReviewConfig(context.Context, string, string, string) (map[string]any, error)
+}
 type Options struct {
-	Runtime      RuntimeInfo
-	ApplyEnabled bool
-	Now          func() time.Time
+	HistoryCipher pipeline.HistoryCipher
+	HistoryActor  func(context.Context, configstate.DBTX, string) (string, error)
+	Kubernetes    KubernetesConfigs
+	Runtime       RuntimeInfo
+	ApplyEnabled  bool
+	Now           func() time.Time
 	// PrepareSecrets registers existing secrets locally and returns a scrubber.
 	// A missing or failed guard always fails closed for business data.
 	PrepareSecrets func(context.Context) (func(string) string, error)
@@ -124,13 +140,24 @@ type BuildFields struct {
 	DockerfilePath    *string `json:"dockerfilePath,omitempty"`
 	Context           *string `json:"context,omitempty"`
 }
+type KubernetesFields struct {
+	Config    map[string]any `json:"config,omitempty"`
+	ConfigRef string         `json:"configRef,omitempty"`
+}
+type KubernetesReview struct {
+	StageID string `json:"stageId"`
+	JobID   string `json:"jobId"`
+	Before  string `json:"before,omitempty"`
+	After   string `json:"after"`
+}
 type Operation struct {
-	Type    string       `json:"type"`
-	StageID string       `json:"stageId,omitempty"`
-	JobID   string       `json:"jobId,omitempty"`
-	Value   *string      `json:"value,omitempty"`
-	Limits  *Limits      `json:"limits,omitempty"`
-	Build   *BuildFields `json:"build,omitempty"`
+	Kubernetes *KubernetesFields `json:"kubernetes,omitempty"`
+	Type       string            `json:"type"`
+	StageID    string            `json:"stageId,omitempty"`
+	JobID      string            `json:"jobId,omitempty"`
+	Value      *string           `json:"value,omitempty"`
+	Limits     *Limits           `json:"limits,omitempty"`
+	Build      *BuildFields      `json:"build,omitempty"`
 }
 type CreateRequest struct {
 	ProjectID     string      `json:"projectId"`
@@ -171,21 +198,22 @@ type Approval struct {
 	Reason    string `json:"reason,omitempty"`
 }
 type Draft struct {
-	DraftID       string      `json:"draftId,omitempty"`
-	ProjectID     string      `json:"projectId"`
-	BaseRevision  string      `json:"baseRevision"`
-	PolicyVersion string      `json:"policyVersion"`
-	ReviewDigest  string      `json:"reviewDigest,omitempty"`
-	State         string      `json:"state"`
-	ExpiresAt     string      `json:"expiresAt,omitempty"`
-	Operations    []Operation `json:"operations"`
-	Diff          []Diff      `json:"diff"`
-	Validation    Validation  `json:"validation"`
-	Approval      Approval    `json:"approval"`
-	ReviewURL     string      `json:"reviewUrl,omitempty"`
-	Complete      bool        `json:"complete"`
-	UntrustedData bool        `json:"untrustedData"`
-	NextCursor    string      `json:"nextCursor,omitempty"`
+	KubernetesReview []KubernetesReview `json:"kubernetesReview,omitempty"`
+	DraftID          string             `json:"draftId,omitempty"`
+	ProjectID        string             `json:"projectId"`
+	BaseRevision     string             `json:"baseRevision"`
+	PolicyVersion    string             `json:"policyVersion"`
+	ReviewDigest     string             `json:"reviewDigest,omitempty"`
+	State            string             `json:"state"`
+	ExpiresAt        string             `json:"expiresAt,omitempty"`
+	Operations       []Operation        `json:"operations"`
+	Diff             []Diff             `json:"diff"`
+	Validation       Validation         `json:"validation"`
+	Approval         Approval           `json:"approval"`
+	ReviewURL        string             `json:"reviewUrl,omitempty"`
+	Complete         bool               `json:"complete"`
+	UntrustedData    bool               `json:"untrustedData"`
+	NextCursor       string             `json:"nextCursor,omitempty"`
 }
 type ApprovalRequest struct {
 	ReviewDigest  string `json:"reviewDigest"`
@@ -214,5 +242,5 @@ type OperationResult struct {
 
 const ValidatorVersion = "configdraft-v1"
 
-var Sections = []string{"project", "pipeline", "build", "step_limits", "source_and_impact"}
-var OperationTypes = []string{"project.set_name", "project.set_default_branch", "stage.rename", "job.rename", "step.set_limits", "build.set"}
+var Sections = []string{"project", "pipeline", "build", "step_limits", "source_and_impact", "kubernetes"}
+var OperationTypes = []string{"project.set_name", "project.set_default_branch", "stage.rename", "job.rename", "step.set_limits", "build.set", "kubernetes.add", "kubernetes.update"}

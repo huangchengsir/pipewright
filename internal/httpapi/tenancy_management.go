@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"github.com/go-chi/chi/v5"
 	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/auth"
@@ -50,6 +51,39 @@ func mountTenancyManagement(router chi.Router, repository *tenancy.Repository, a
 		}
 		accessAudit(r, aud, "team_create", out.ID)
 		writeJSON(w, 201, out)
+	})
+	handle("GET", "/access/teams/{teamId}/deletion-preview", func(w http.ResponseWriter, r *http.Request, a tenancy.Actor) {
+		plan, err := repository.PreviewTeamDeletion(r.Context(), a, chi.URLParam(r, "teamId"))
+		if errors.Is(err, tenancy.ErrTeamNotFound) {
+			writeError(w, http.StatusNotFound, "team_not_found", "团队不存在")
+			return
+		}
+		if err != nil {
+			accessError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, plan)
+	})
+	handle("DELETE", "/access/teams/{teamId}", func(w http.ResponseWriter, r *http.Request, a tenancy.Actor) {
+		var in struct {
+			ConfirmedName    string `json:"confirmedName"`
+			ExpectedRevision uint64 `json:"expectedRevision"`
+		}
+		if !platformJSON(w, r, &in) {
+			return
+		}
+		id := chi.URLParam(r, "teamId")
+		switch err := repository.DeleteTeamAs(r.Context(), a, id, in.ConfirmedName, in.ExpectedRevision); {
+		case errors.Is(err, tenancy.ErrTeamNotFound):
+			writeError(w, http.StatusNotFound, "team_not_found", "团队不存在")
+		case errors.Is(err, tenancy.ErrTeamInUse):
+			writeError(w, http.StatusConflict, "team_in_use", "默认团队或有占用的团队不能删除")
+		case err != nil:
+			accessError(w, err)
+		default:
+			recordAudit(r.Context(), aud, audit.Entry{Actor: a.UserID, Action: "team_delete", TargetType: "team", TargetID: id})
+			w.WriteHeader(http.StatusNoContent)
+		}
 	})
 	handle("GET", "/access/catalog", func(w http.ResponseWriter, r *http.Request, a tenancy.Actor) {
 		if _, err := repository.Teams(r.Context(), a); err != nil {

@@ -3,10 +3,15 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/huangchengsir/pipewright/internal/auth"
@@ -19,6 +24,11 @@ import (
 // setupWebhookServer 构造带 auth + project + trigger + run(worker pool)+ webhook 接收器的 server。
 // 返回 server、已认证 client、csrf、项目 id、webhook token、webhook 明文密钥。
 func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, string, string, string) {
+	t.Helper()
+	return setupWebhookServerForRepository(t, "https://gitee.com/acme/shop.git")
+}
+
+func setupWebhookServerForRepository(t *testing.T, repoURL string) (*httptest.Server, *http.Client, string, string, string, string) {
 	t.Helper()
 	st := testStoreAuth(t)
 	svc := auth.NewService(st.DB, nil)
@@ -45,7 +55,7 @@ func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, s
 
 	credID := newGitCred(t, client, srv.URL, csrf, "ghp_token_for_webhook")
 	resp := doJSON(t, client, http.MethodPost, srv.URL+"/api/projects", csrf,
-		`{"name":"acme","repoUrl":"https://gitee.com/acme/shop.git","credentialId":"`+credID+`"}`)
+		fmt.Sprintf(`{"name":"acme","repoUrl":%q,"credentialId":%q}`, repoURL, credID))
 	raw, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	var p map[string]any
@@ -79,6 +89,53 @@ func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, s
 	_ = resp.Body.Close()
 
 	return srv, client, csrf, projID, token, secret
+}
+
+func TestGitHubWebhookAcceptsOnlySignedConfiguredRepositoryAndDeduplicates(t *testing.T) {
+	srv, client, _, projectID, token, secret := setupWebhookServerForRepository(t, "https://github.com/acme/shop.git")
+	config := doJSON(t, client, http.MethodGet, srv.URL+"/api/projects/"+projectID+"/trigger", "", "")
+	defer config.Body.Close()
+	var settings triggerDTO
+	if err := json.NewDecoder(config.Body).Decode(&settings); err != nil || settings.GitHubWebhookURL != "/api/webhooks/github/"+token {
+		t.Fatalf("GitHub webhook path missing: %v", err)
+	}
+
+	deliver := func(repository, signingSecret, deliveryID string) (*http.Response, map[string]any) {
+		t.Helper()
+		body := []byte(fmt.Sprintf(`{"ref":"refs/heads/main","after":%q,"repository":{"full_name":%q}}`, strings.Repeat("a", 40), repository))
+		mac := hmac.New(sha256.New, []byte(signingSecret))
+		_, _ = mac.Write(body)
+		req, err := http.NewRequest(http.MethodPost, srv.URL+settings.GitHubWebhookURL, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(trigger.HeaderGitHubEvent, "push")
+		req.Header.Set(trigger.HeaderGitHubSignature, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("X-GitHub-Delivery", deliveryID)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return resp, out
+	}
+
+	if response, _ := deliver("acme/shop", "wrong-test-secret", "first"); response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong signature got %d", response.StatusCode)
+	}
+	if response, _ := deliver("acme/other", secret, "second"); response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("different repository got %d", response.StatusCode)
+	}
+	if response, out := deliver("acme/shop", secret, "third"); response.StatusCode != http.StatusOK || out["accepted"] != true || out["runId"] == "" {
+		t.Fatalf("valid GitHub push did not create a run: %d %v", response.StatusCode, out)
+	}
+	if response, out := deliver("acme/shop", secret, "fourth"); response.StatusCode != http.StatusOK || out["ignored"] != trigger.IgnoredDuplicate {
+		t.Fatalf("same push with a different header was not deduplicated: %d %v", response.StatusCode, out)
+	}
 }
 
 // TestManualTriggerCreatesAndAdvancesToSuccess 验证手动触发 → 201 → worker 推进到 success。

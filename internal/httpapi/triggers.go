@@ -14,11 +14,13 @@ import (
 // webhookURLPrefix 是 webhook 接收端点路径前缀(冻结契约:/api/webhooks/<token>)。
 // 注:接收端点本身 = Story 3-2,本期只在配置里返回该 URL。
 const webhookURLPrefix = "/api/webhooks/"
+const gitHubWebhookURLPrefix = "/api/webhooks/github/"
 
 // triggerDTO 是触发配置对外响应体(冻结契约;camelCase;密钥仅掩码,绝无明文)。
 type triggerDTO struct {
 	AuthorizationState  string             `json:"authorizationState,omitempty"`
 	WebhookURL          string             `json:"webhookUrl"`
+	GitHubWebhookURL    string             `json:"githubWebhookUrl,omitempty"`
 	WebhookSecretMasked string             `json:"webhookSecretMasked"`
 	Events              eventsDTO          `json:"events"`
 	BranchMappings      []branchMappingDTO `json:"branchMappings"`
@@ -60,12 +62,14 @@ func toTriggerDTO(c *trigger.Config) triggerDTO {
 	if filters == nil {
 		filters = []string{}
 	}
-	url := ""
+	url, gitHubURL := "", ""
 	if c.WebhookToken != "" {
 		url = webhookURLPrefix + c.WebhookToken
+		gitHubURL = gitHubWebhookURLPrefix + c.WebhookToken
 	}
 	return triggerDTO{AuthorizationState: c.AuthorizationState,
 		WebhookURL:          url,
+		GitHubWebhookURL:    gitHubURL,
 		WebhookSecretMasked: c.WebhookSecretMasked,
 		Events: eventsDTO{
 			Push:        c.Events.Push,
@@ -206,6 +210,7 @@ func makeResetTriggerSecretHandler(svc trigger.Service, aud audit.Recorder) http
 		})
 		writeJSON(w, http.StatusOK, map[string]string{
 			"webhookUrl":          webhookURLPrefix + res.WebhookToken,
+			"githubWebhookUrl":    gitHubWebhookURLPrefix + res.WebhookToken,
 			"webhookSecret":       res.Secret, // 完整明文,仅此一次
 			"webhookSecretMasked": res.Masked,
 			"authorizationState":  res.AuthorizationState,

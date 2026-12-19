@@ -220,21 +220,7 @@ func (s *Service) deleteChunk(ctx context.Context, ids []string) (int, error) {
 			if held {
 				continue
 			}
-			var holds int
-			err = q.QueryRowContext(txctx, `SELECT
-			 (SELECT COUNT(*) FROM project_activity WHERE run_id=? AND released_at IS NULL)+
-			 (SELECT COUNT(*) FROM run_retry_refs WHERE producer_attempt_id=? AND owner_attempt_id<>? AND released_at IS NULL)+
-			 (SELECT COUNT(*) FROM run_retry_nodes WHERE attempt_id=? AND status IN ('running','outcome_unknown'))+
-			 (SELECT COUNT(*) FROM run_retry_dispatch WHERE attempt_id=? AND state IN ('pending','dispatching','accepted','running','outcome_unknown'))+
-			 (SELECT COUNT(*) FROM run_retry_resources WHERE attempt_id=? AND state<>'drained')+
-			 (SELECT COUNT(*) FROM run_retry_external_targets WHERE attempt_id=? AND state IN ('running','outcome_unknown'))+
-			 (SELECT COUNT(*) FROM run_retry_lineages WHERE active_attempt_id=?)+
-             (SELECT COUNT(*) FROM k8s_operations o WHERE o.run_id=? AND
-               (o.owner_fenced=0 OR o.cleanup_state<>'verified' OR
-                (o.retired=0 AND o.business_state IN ('not_dispatched','submitted','outcome_unknown')) OR
-                EXISTS(SELECT 1 FROM k8s_workload_holds h WHERE h.operation_id=o.id) OR
-                EXISTS(SELECT 1 FROM k8s_runtime_leases l WHERE l.source_operation_id=o.id AND l.cleanup_state<>'verified')))
-             `, id, id, id, id, id, id, id, id, id).Scan(&holds)
+			holds, err := runCleanupHolds(txctx, q, id)
 			if err != nil {
 				return err
 			}

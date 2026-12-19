@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"time"
@@ -10,10 +11,12 @@ import (
 	"github.com/huangchengsir/pipewright/internal/deployattempt"
 	"github.com/huangchengsir/pipewright/internal/retention"
 	"github.com/huangchengsir/pipewright/internal/runretry"
+	"github.com/huangchengsir/pipewright/internal/store"
 	"github.com/huangchengsir/pipewright/internal/target"
 )
 
 type runRuntimeCleanup struct {
+	db          *sql.DB
 	Attempts    *deployattempt.Store
 	Targets     target.PinnedExecutor
 	Retries     *runretry.Service
@@ -44,9 +47,15 @@ func (r runRuntimeCleanup) Run(ctx context.Context, q configstate.DBTX, id strin
 	for _, image := range images {
 		proofs[image.Ref] = true
 		entry := retention.CleanupResource{Kind: "image", Name: image.Ref, State: "eligible"}
+		shared, err := r.otherRunUsesImage(ctx, q, id, image.ImageRef)
+		if err != nil {
+			return nil, err
+		}
 		switch {
 		case image.Done:
 			entry.State = "removed"
+		case shared:
+			entry.State, entry.Reason = "retained", "shared"
 		case r.RemoveImage == nil:
 			entry.State, entry.Reason = "retained", "resource_unavailable"
 		case apply:
@@ -57,10 +66,14 @@ func (r runRuntimeCleanup) Run(ctx context.Context, q configstate.DBTX, id strin
 			case !removed:
 				entry.State, entry.Reason = "retained", "shared_or_changed"
 			default:
-				if err := r.Retries.RecordRemovedImage(ctx, q, image); err != nil {
-					return nil, err
-				}
 				entry.State = "removed"
+			}
+		}
+		// Settling the run can make the retry lineage collectible. Its
+		// scheduled cleaner must respect the manual cleanup's preservation.
+		if apply && !image.Done && (entry.State == "retained" || entry.State == "removed") {
+			if err := r.Retries.RecordManualImageCleanup(ctx, q, image, entry.State == "removed"); err != nil {
+				return nil, err
 			}
 		}
 		resources = append(resources, entry)
@@ -85,6 +98,31 @@ func (r runRuntimeCleanup) Run(ctx context.Context, q configstate.DBTX, id strin
 		}
 	}
 	return resources, rows.Err()
+}
+
+func (r runRuntimeCleanup) otherRunUsesImage(ctx context.Context, q configstate.DBTX, id string, image runretry.ImageRef) (bool, error) {
+	ref := store.Identifier(store.DialectOf(r.db), "reference")
+	rows, err := q.QueryContext(ctx, "SELECT "+ref+",metadata_json FROM run_artifacts "+
+		"WHERE type='image' AND run_id<>? AND ("+ref+" IN (?,?) OR metadata_json LIKE ?)",
+		id, image.Ref, image.ImageID, "%"+image.Ref+"%")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var reference, metadata string
+		if err := rows.Scan(&reference, &metadata); err != nil {
+			return false, err
+		}
+		if reference == image.Ref || reference == image.ImageID {
+			return true, nil
+		}
+		var info struct{ LocalReference string }
+		if json.Unmarshal([]byte(metadata), &info) == nil && info.LocalReference == image.Ref {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 const stoppedContainerProjection = `{"id":{{json .Id}},"image":{{json .Image}},"created":{{json .Created}},"started":{{json .State.StartedAt}},"status":{{json .State.Status}},"run":{{json (index .Config.Labels "pipewright.run")}},"target":{{json (index .Config.Labels "pipewright.deployment-target")}},"server":{{json (index .Config.Labels "pipewright.server")}}}`

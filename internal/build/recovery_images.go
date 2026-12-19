@@ -176,8 +176,20 @@ func (b *Builder) RemoveUnsharedCheckpointImage(ctx context.Context, image runre
 	}
 	configHash := sha256.Sum256(current.Config)
 	if current.ID != image.ImageID || hex.EncodeToString(configHash[:]) != image.ConfigSHA ||
-		len(current.RepoDigests) > 0 || len(current.RepoTags) != 1 || current.RepoTags[0] != image.Ref {
+		len(current.RepoTags) != 1 || current.RepoTags[0] != image.Ref {
 		return false, nil
+	}
+	// The containerd image store also gives a locally imported image a
+	// repository digest. Only additional repository identities are shared.
+	localRepo := imageReferenceRepository(image.Ref)
+	for _, reference := range current.RepoDigests {
+		repo, digest, ok := strings.Cut(reference, "@sha256:")
+		if !ok || len(digest) != 64 || (repo != localRepo && repo != "docker.io/"+localRepo) {
+			return false, nil
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return false, nil
+		}
 	}
 	containers, _, code, err := d.cmdr.Run(ctx, d.bin,
 		[]string{"container", "ls", "--all", "--quiet", "--filter", "ancestor=" + image.ImageID}, "")
@@ -187,7 +199,7 @@ func (b *Builder) RemoveUnsharedCheckpointImage(ctx context.Context, image runre
 	if strings.TrimSpace(containers) != "" {
 		return false, nil
 	}
-	_, _, code, err = d.cmdr.Run(ctx, d.bin, []string{"image", "rm", image.ImageID}, "")
+	_, _, code, err = d.cmdr.Run(ctx, d.bin, []string{"image", "rm", "--no-prune", image.ImageID}, "")
 	if err != nil || code != 0 {
 		return false, runretry.ErrUnavailable
 	}

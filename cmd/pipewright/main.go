@@ -763,6 +763,7 @@ func runPlatform() (restart func()) {
 	// 防止无限增长撑爆磁盘。默认策略 enabled=0(不删);用户在设置里开启并配条数/天数后生效。
 	pinnedCleanupTargets, _ := targetSvc.(target.PinnedExecutor)
 	runtimeCleanup := runRuntimeCleanup{
+		db:       st.DB,
 		Attempts: attemptLedger, Targets: pinnedCleanupTargets, Retries: retrySvc,
 		RemoveImage: retryBindings.removeUnsharedImage,
 	}

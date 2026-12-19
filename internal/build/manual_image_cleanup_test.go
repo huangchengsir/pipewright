@@ -20,18 +20,21 @@ func TestCleanupRemovesOnlyVerifiedUnsharedImageByID(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		tags        string
+		digests     string
 		inUse       string
 		wantRemoval bool
 	}{
-		{"owned", fmt.Sprintf("%q", tag), "", true},
-		{"shared tag", fmt.Sprintf("%q,%q", tag, "other:stable"), "", false},
-		{"container uses image", fmt.Sprintf("%q", tag), "container", false},
-		{"tag changed", fmt.Sprintf("%q", "other:stable"), "", false},
+		{"owned", fmt.Sprintf("%q", tag), "", "", true},
+		{"containerd local digest", fmt.Sprintf("%q", tag), fmt.Sprintf("%q", "docker.io/pipewright/test@"+id), "", true},
+		{"foreign digest", fmt.Sprintf("%q", tag), fmt.Sprintf("%q", "registry.invalid/test@"+id), "", false},
+		{"shared tag", fmt.Sprintf("%q,%q", tag, "other:stable"), "", "", false},
+		{"container uses image", fmt.Sprintf("%q", tag), "", "container", false},
+		{"tag changed", fmt.Sprintf("%q", "other:stable"), "", "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cmd := newFakeCommander()
 			cmd.script("info", fakeCmd{stdoutLines: []string{"fixture"}})
-			cmd.script("image", fakeCmd{stdoutLines: []string{fmt.Sprintf(`{"Id":%q,"Config":{},"RepoTags":[%s]}`, id, test.tags)}})
+			cmd.script("image", fakeCmd{stdoutLines: []string{fmt.Sprintf(`{"Id":%q,"Config":{},"RepoTags":[%s],"RepoDigests":[%s]}`, id, test.tags, test.digests)}})
 			cmd.script("container", fakeCmd{stdoutLines: []string{test.inUse}})
 			b := &Builder{driver: &shellDriver{bin: "docker", cmdr: cmd}}
 			removed, err := b.RemoveUnsharedCheckpointImage(context.Background(), proof)
@@ -42,7 +45,7 @@ func TestCleanupRemovesOnlyVerifiedUnsharedImageByID(t *testing.T) {
 			for _, call := range cmd.execs {
 				if len(call.args) >= 2 && call.args[0] == "image" && call.args[1] == "rm" {
 					deleted = true
-					if strings.Join(call.args, " ") != "image rm "+id {
+					if strings.Join(call.args, " ") != "image rm --no-prune "+id {
 						t.Fatalf("unexpected Docker deletion: %v", call.args)
 					}
 				}

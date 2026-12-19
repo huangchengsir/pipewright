@@ -102,17 +102,48 @@ func TestChangePasswordSuccess(t *testing.T) {
 	}
 }
 
-// TestChangePasswordWrongCurrent 错当前口令 → 401 invalid_current_password。
+// TestChangePasswordWrongCurrent 错当前口令返回表单错误，当前会话可继续使用。
 func TestChangePasswordWrongCurrent(t *testing.T) {
 	srv, client, csrf, _ := setupAccountServer(t)
 	resp := doJSON(t, client, http.MethodPost, srv.URL+"/api/account/password", csrf,
 		`{"currentPassword":"wrongpass","newPassword":"newpass123"}`)
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422 (field validation without session expiry)", resp.StatusCode)
 	}
 	if code := errorCode(t, resp); code != "invalid_current_password" {
 		t.Fatalf("error code = %q, want invalid_current_password", code)
+	}
+
+	sessions := doJSON(t, client, http.MethodGet, srv.URL+"/api/account/sessions", "", "")
+	defer sessions.Body.Close()
+	if sessions.StatusCode != http.StatusOK {
+		t.Fatalf("current session should survive a wrong password, got %d", sessions.StatusCode)
+	}
+
+	corrected := doJSON(t, client, http.MethodPost, srv.URL+"/api/account/password", csrf,
+		`{"currentPassword":"testpass","newPassword":"newpass123"}`)
+	defer corrected.Body.Close()
+	if corrected.StatusCode != http.StatusNoContent {
+		t.Fatalf("corrected password change with the same session and CSRF token got %d", corrected.StatusCode)
+	}
+}
+
+func TestChangePasswordRequiresSessionAndCSRF(t *testing.T) {
+	srv, client, csrf, _ := setupAccountServer(t)
+	url := srv.URL + "/api/account/password"
+	body := `{"currentPassword":"testpass","newPassword":"newpass123"}`
+
+	anonymous := doJSON(t, newTestClient(t), http.MethodPost, url, csrf, body)
+	defer anonymous.Body.Close()
+	if anonymous.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing session got %d, want 401", anonymous.StatusCode)
+	}
+
+	rejected := doJSON(t, client, http.MethodPost, url, "", body)
+	defer rejected.Body.Close()
+	if rejected.StatusCode != http.StatusForbidden {
+		t.Fatalf("missing CSRF token got %d, want 403", rejected.StatusCode)
 	}
 }
 

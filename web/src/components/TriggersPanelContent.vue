@@ -127,7 +127,7 @@ function clearCopyFeedback(): void {
 
 async function copyText(text: string, target: CopyTarget): Promise<void> {
   const current = () => scope.active() && !!text &&
-    (target === 'url' ? displayWebhookUrl.value === text : canEdit.value && revealedSecret.value === text)
+    (target === 'url' ? clipboardWebhookUrl.value === text : canEdit.value && revealedSecret.value === text)
   if (!current()) return
   try {
     await navigator.clipboard.writeText(text)
@@ -157,7 +157,7 @@ async function copyText(text: string, target: CopyTarget): Promise<void> {
 
 const revealedSecret = ref<string | null>(null)
 
-function copyWebhookUrl(): void { void copyText(displayWebhookUrl.value, 'url') }
+function copyWebhookUrl(): void { void copyText(clipboardWebhookUrl.value, 'url') }
 watch(webhookProvider, clearCopyFeedback)
 function copySecret(): void {
   if (revealedSecret.value) void copyText(revealedSecret.value, 'secret')
@@ -432,6 +432,7 @@ const displayWebhookUrl = computed(() => {
   const url = selectedWebhookUrl.value
   return url.startsWith('/') ? window.location.origin + url : url
 })
+const clipboardWebhookUrl = computed(() => webhookProvider.value === 'github' ? displayWebhookUrl.value : webhookUrl.value)
 </script>
 
 <template>

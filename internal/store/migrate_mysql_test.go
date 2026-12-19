@@ -28,7 +28,12 @@ func TestMigrationSetsMatch(t *testing.T) {
 		t.Fatal("未找到任何迁移")
 	}
 	if len(sq) != 73 || len(my) != 73 || !sq["0072_product_release_previews"] || !my["0072_product_release_previews"] || !sq["0071_product_releases"] || !my["0071_product_releases"] || !sq["0070_project_display_modes"] || !my["0070_project_display_modes"] || !sq["0069_workspace_hierarchy"] || !my["0069_workspace_hierarchy"] || !sq["0068_pipeline_history"] || !my["0068_pipeline_history"] || !sq["0065_kubernetes_release_suite"] || !my["0065_kubernetes_release_suite"] || !sq["0064_release_source_settings"] || !my["0064_release_source_settings"] || !sq["0053_anomaly_ai_analysis"] || !my["0053_anomaly_ai_analysis"] || !sq["0054_pipeline_mcp"] || !my["0054_pipeline_mcp"] || !sq["0055_mcp_config_management"] || !my["0055_mcp_config_management"] || !sq["0056_deploy_attempts"] || !my["0056_deploy_attempts"] || !sq["0057_release_guard"] || !my["0057_release_guard"] || !sq["0058_resolved_commit"] || !my["0058_resolved_commit"] || !sq["0060_oauth_lifecycle"] || !my["0060_oauth_lifecycle"] {
-		t.Fatalf("expected 67 paired migrations including pipeline history: sqlite=%d mysql=%d", len(sq), len(my))
+		t.Fatalf("expected 73 paired migrations: sqlite=%d mysql=%d", len(sq), len(my))
+	}
+	for _, version := range []string{"0073_project_integration_zones", "0074_manual_retention_results"} {
+		if !sq[version] || !my[version] {
+			t.Fatalf("paired migration %s missing", version)
+		}
 	}
 	if !sq["0061_run_retry"] || !my["0061_run_retry"] {
 		t.Fatal("paired run retry migration missing")

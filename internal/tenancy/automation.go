@@ -46,7 +46,7 @@ type automationRecord struct {
 
 func validAutomationSource(kind, id, digest string) bool {
 	switch kind {
-	case "anomaly_rule", "trigger", "cron", "chain", "preview", "notification", "server_metrics":
+	case "anomaly_rule", "trigger", "cron", "chain", "preview", "notification", "server_metrics", "integration":
 	default:
 		return false
 	}

@@ -133,3 +133,63 @@ func (b *Builder) ReleaseCheckpointImage(ctx context.Context, image runretry.Ima
 	}
 	return cleaner.releaseImageTag(ctx, image.Ref)
 }
+
+// RemoveUnsharedCheckpointImage uses the immutable ID for the final deletion.
+// Docker rejects deletion without --force if another tag or container uses it.
+func (b *Builder) RemoveUnsharedCheckpointImage(ctx context.Context, image runretry.ImageRef) (bool, error) {
+	d, ok := b.driver.(*shellDriver)
+	if !ok || !ownedImageJobTag.MatchString(image.Ref) || image.Metadata["pushed"] == true ||
+		len(image.ImageID) != 71 || !strings.HasPrefix(image.ImageID, "sha256:") || image.RuntimeID == "" || image.ConfigSHA == "" {
+		return false, runretry.ErrInvalid
+	}
+	if _, err := hex.DecodeString(image.ImageID[7:]); err != nil {
+		return false, runretry.ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	runtime, _, code, err := d.cmdr.Run(ctx, d.bin, []string{"info", "--format", "{{.ID}}"}, "")
+	runtimeHash := sha256.Sum256([]byte(d.bin + "\x00" + strings.TrimSpace(runtime)))
+	if err != nil || code != 0 || hex.EncodeToString(runtimeHash[:]) != image.RuntimeID {
+		return false, runretry.ErrUnavailable
+	}
+	info, _, code, err := d.cmdr.Run(ctx, d.bin, []string{"image", "inspect", image.ImageID, "--format", "{{json .}}"}, "")
+	if err != nil || code != 0 {
+		list, _, listCode, listErr := d.cmdr.Run(ctx, d.bin, []string{"image", "ls", "--all", "--quiet", "--no-trunc"}, "")
+		if listErr != nil || listCode != 0 || len(list) > 1<<20 {
+			return false, runretry.ErrUnavailable
+		}
+		for _, id := range strings.Fields(list) {
+			if id == image.ImageID {
+				return false, runretry.ErrUnavailable
+			}
+		}
+		return true, nil
+	}
+	var current struct {
+		ID          string `json:"Id"`
+		Config      json.RawMessage
+		RepoTags    []string
+		RepoDigests []string
+	}
+	if len(info) > 1<<20 || json.Unmarshal([]byte(info), &current) != nil {
+		return false, runretry.ErrUnavailable
+	}
+	configHash := sha256.Sum256(current.Config)
+	if current.ID != image.ImageID || hex.EncodeToString(configHash[:]) != image.ConfigSHA ||
+		len(current.RepoDigests) > 0 || len(current.RepoTags) != 1 || current.RepoTags[0] != image.Ref {
+		return false, nil
+	}
+	containers, _, code, err := d.cmdr.Run(ctx, d.bin,
+		[]string{"container", "ls", "--all", "--quiet", "--filter", "ancestor=" + image.ImageID}, "")
+	if err != nil || code != 0 {
+		return false, runretry.ErrUnavailable
+	}
+	if strings.TrimSpace(containers) != "" {
+		return false, nil
+	}
+	_, _, code, err = d.cmdr.Run(ctx, d.bin, []string{"image", "rm", image.ImageID}, "")
+	if err != nil || code != 0 {
+		return false, runretry.ErrUnavailable
+	}
+	return true, nil
+}

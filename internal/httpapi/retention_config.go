@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/retention"
 )
 
@@ -109,5 +110,35 @@ func makeCleanupPreviewHandler(svc *retention.Service) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, preview)
+	}
+}
+
+func makeCleanupHandler(svc *retention.Service, aud audit.Recorder) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			writeError(w, http.StatusServiceUnavailable, "internal", "保留服务未初始化")
+			return
+		}
+		var input struct {
+			RunIDs    []string `json:"runIds"`
+			Confirmed bool     `json:"confirmed"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&input) != nil || !input.Confirmed {
+			writeError(w, http.StatusBadRequest, "invalid_cleanup_selection", "请确认清理范围")
+			return
+		}
+		result, err := svc.Cleanup(r.Context(), input.RunIDs)
+		for _, item := range result {
+			recordAudit(r.Context(), aud, audit.Entry{Action: "manual_retention_cleanup", TargetType: "run", TargetID: item.ID})
+		}
+		if errors.Is(err, retention.ErrInvalidCleanupSelection) {
+			writeError(w, http.StatusBadRequest, "invalid_cleanup_selection", "清理范围无效")
+			return
+		}
+		if err != nil && len(result) == 0 {
+			writeRetentionConfigError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"runs": result, "partial": err != nil})
 	}
 }

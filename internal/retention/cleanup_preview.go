@@ -14,13 +14,14 @@ import (
 var ErrInvalidCleanupSelection = errors.New("retention: choose a run or a cutoff")
 
 type CleanupPreviewRun struct {
-	ID              string `json:"id"`
-	ProjectID       string `json:"projectId"`
-	Status          string `json:"status"`
-	CreatedAt       string `json:"createdAt"`
-	ArtifactRecords int    `json:"artifactRecords"`
-	RecordEligible  bool   `json:"recordEligible"`
-	RecordBlockedBy string `json:"recordBlockedBy,omitempty"`
+	ID              string            `json:"id"`
+	ProjectID       string            `json:"projectId"`
+	Status          string            `json:"status"`
+	CreatedAt       string            `json:"createdAt"`
+	ArtifactRecords int               `json:"artifactRecords"`
+	RecordEligible  bool              `json:"recordEligible"`
+	RecordBlockedBy string            `json:"recordBlockedBy,omitempty"`
+	Resources       []CleanupResource `json:"resources,omitempty"`
 }
 
 type CleanupPreview struct {
@@ -48,12 +49,18 @@ func (s *Service) PreviewCleanup(ctx context.Context, runID string, before time.
 		}
 		for index := range result.Runs {
 			item := &result.Runs[index]
-			blocker, err := cleanupRecordBlocker(txctx, q, item.ID, item.Status)
+			blocker, err := manualCleanupBlocker(txctx, q, item.ID, item.Status)
 			if err != nil {
 				return err
 			}
 			item.RecordBlockedBy = blocker
 			item.RecordEligible = blocker == ""
+			if item.RecordEligible {
+				item.Resources, err = s.cleanupResources(txctx, q, item.ID, false)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})

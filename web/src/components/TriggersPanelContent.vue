@@ -54,6 +54,9 @@ const loadError = ref('')
 
 const authorizationState=ref<'ready'|'required'>()
 const webhookUrl = ref('')
+const githubWebhookUrl = ref('')
+const webhookProvider = ref<'gitee' | 'github'>('gitee')
+const selectedWebhookUrl = computed(() => webhookProvider.value === 'github' ? githubWebhookUrl.value : webhookUrl.value)
 const webhookSecretMasked = ref('')
 
 const eventPush = ref(false)
@@ -124,7 +127,7 @@ function clearCopyFeedback(): void {
 
 async function copyText(text: string, target: CopyTarget): Promise<void> {
   const current = () => scope.active() && !!text &&
-    (target === 'url' ? webhookUrl.value === text : canEdit.value && revealedSecret.value === text)
+    (target === 'url' ? displayWebhookUrl.value === text : canEdit.value && revealedSecret.value === text)
   if (!current()) return
   try {
     await navigator.clipboard.writeText(text)
@@ -154,7 +157,8 @@ async function copyText(text: string, target: CopyTarget): Promise<void> {
 
 const revealedSecret = ref<string | null>(null)
 
-function copyWebhookUrl(): void { void copyText(webhookUrl.value, 'url') }
+function copyWebhookUrl(): void { void copyText(displayWebhookUrl.value, 'url') }
+watch(webhookProvider, clearCopyFeedback)
 function copySecret(): void {
   if (revealedSecret.value) void copyText(revealedSecret.value, 'secret')
 }
@@ -207,6 +211,7 @@ async function confirmReset(event: Event): Promise<void> {
     configRevision.value = configRevisionOf(result)
     if (!current()) return
     if (result.webhookUrl) webhookUrl.value = result.webhookUrl
+    if (result.githubWebhookUrl) githubWebhookUrl.value = result.githubWebhookUrl
     authorizationState.value=result.authorizationState
     webhookSecretMasked.value = result.webhookSecretMasked
     revealedSecret.value = result.webhookSecret
@@ -352,6 +357,7 @@ function applyConfig(config: TriggerConfig): void {
   authorizationState.value=config.authorizationState
   configRevision.value = configRevisionOf(config)
   webhookUrl.value            = config.webhookUrl
+  githubWebhookUrl.value      = config.githubWebhookUrl ?? ''
   webhookSecretMasked.value   = config.webhookSecretMasked
   eventPush.value             = config.events.push
   eventTag.value              = config.events.tag
@@ -408,6 +414,7 @@ const edit=usePermission({action:'pipeline.edit',resourceId:props.projectId})
 const canEdit=computed(()=>edit.allowed.value)
 const scope=useAuthorizedRequestScope({action:'pipeline.read',resourceId:props.projectId},()=>{
  loadGeneration++; authorizationState.value=undefined;webhookUrl.value='';webhookSecretMasked.value='';revealedSecret.value=null
+ githubWebhookUrl.value='';webhookProvider.value='gitee'
  mappings.value=[];pathFiltersText.value='';persistedDraft.value='';configRevision.value=undefined
  invalidateReset();saveBanner.value='';saveSuccess.value=false
  eventPush.value=false;eventTag.value=false;eventPullRequest.value=false;eventRelease.value=false
@@ -422,9 +429,8 @@ onMounted(loadTrigger)
 // ─── Disclosed webhook URL ────────────────────────────────────────────────────
 
 const displayWebhookUrl = computed(() => {
-  if (!webhookUrl.value) return ''
-  if (webhookUrl.value.startsWith('/')) return window.location.origin + webhookUrl.value
-  return webhookUrl.value
+  const url = selectedWebhookUrl.value
+  return url.startsWith('/') ? window.location.origin + url : url
 })
 </script>
 
@@ -485,6 +491,10 @@ const displayWebhookUrl = computed(() => {
         <div class="card-body">
           <div class="webhook-row">
             <span class="wk-label">{{ t('projectPanels.triggers.endpointLabel') }}</span>
+            <div v-if="githubWebhookUrl" class="webhook-providers">
+              <button type="button" class="btn-mini" :aria-pressed="webhookProvider === 'gitee'" @click="webhookProvider = 'gitee'">Gitee</button>
+              <button type="button" class="btn-mini" :aria-pressed="webhookProvider === 'github'" @click="webhookProvider = 'github'">GitHub</button>
+            </div>
             <div class="url-box">
               <span class="url-text mono" :title="displayWebhookUrl">{{ displayWebhookUrl }}</span>
               <button
@@ -535,7 +545,7 @@ const displayWebhookUrl = computed(() => {
           </div>
           <div class="webhook-row">
             <span class="wk-label">{{ t('projectPanels.triggers.pushConfigLabel') }}</span>
-            <p class="wk-hint">{{ t('projectPanels.triggers.pushConfigHint') }}</p>
+            <p class="wk-hint">{{ t(webhookProvider === 'github' ? 'issueCapabilities.githubSetup' : 'projectPanels.triggers.pushConfigHint') }}</p>
           </div>
         </div>
       </section>
@@ -758,6 +768,8 @@ const displayWebhookUrl = computed(() => {
 </template>
 
 <style scoped>
+.webhook-providers { display: flex; gap: 8px; }
+.webhook-providers [aria-pressed="true"] { color: var(--color-accent); border-color: currentColor; }
 /* All styles are inherited from the original ProjectTriggers.vue
    Only structural wrapper is added here */
 .triggers-panel {

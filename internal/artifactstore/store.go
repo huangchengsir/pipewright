@@ -141,6 +141,51 @@ func (s *Store) Stat(key string) (int64, error) {
 	return fi.Size(), nil
 }
 
+// RemoveUnreferenced removes a verified CAS object. The caller must fence
+// artifact publication and prove that no retained run uses this key.
+func (s *Store) RemoveUnreferenced(key string, size int64) error {
+	if !validKey(key) {
+		return ErrInvalidKey
+	}
+	digest, _ := hex.DecodeString(key[:2])
+	s.commitLocks[digest[0]].Lock()
+	defer s.commitLocks[digest[0]].Unlock()
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	shard, err := root.Lstat(key[:2])
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !shard.IsDir() || shard.Mode()&os.ModeSymlink != 0 {
+		return errors.New("artifactstore: invalid shard")
+	}
+	name := filepath.Join(key[:2], key)
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return errors.New("artifactstore: invalid object")
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	openInfo, statErr := file.Stat()
+	n, readErr := io.Copy(hash, io.LimitReader(file, size+1))
+	closeErr := file.Close()
+	current, currentErr := root.Lstat(name)
+	if statErr != nil || currentErr != nil || readErr != nil || closeErr != nil ||
+		!os.SameFile(info, openInfo) || !os.SameFile(info, current) || n != size || hex.EncodeToString(hash.Sum(nil)) != key {
+		return errors.New("artifactstore: object integrity invalid")
+	}
+	return root.Remove(name)
+}
+
 // Has 报告句柄是否已存在(非法句柄视为不存在,不报错)。
 func (s *Store) Has(key string) bool {
 	if !validKey(key) {

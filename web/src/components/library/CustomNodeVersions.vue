@@ -13,10 +13,9 @@ import { HttpError } from '../../api/http'
 import { requestId } from '../../api/opsChat'
 import { useIdentityRequestScope } from '../../composables/useAuthorizedRequestScope'
 import { usePermission } from '../../composables/usePermission'
-import { reusableNodeMessages } from '../../i18n/reusableNodeMessages'
 
 const props = defineProps<{ node: CustomNode }>()
-const { t } = useI18n({ useScope: 'local', messages: reusableNodeMessages })
+const { t } = useI18n()
 const canPublish = usePermission(computed(() => ({ action: 'custom_node.edit', resourceId: props.node.id })))
 const open = ref(false)
 const busy = ref(false)

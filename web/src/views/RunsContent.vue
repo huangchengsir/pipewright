@@ -23,6 +23,7 @@ import {
 } from "../api/runs";
 import RunParamsEditor from "../components/RunParamsEditor.vue";
 import TypedRunParams from "../components/TypedRunParams.vue";
+import RunParameterPresets from "../components/RunParameterPresets.vue";
 import {
   getParameters,
   validateParamValues,
@@ -1082,6 +1083,13 @@ watch(
                   : t("runs.fieldParamsHintFree")
               }}</span>
             </label>
+            <RunParameterPresets
+              v-if="triggerForm.projectId && canTrigger"
+              :key="`preset-${triggerForm.projectId}`"
+              :project-id="triggerForm.projectId"
+              :disabled="triggerSubmitting"
+              v-model="triggerParams"
+            />
             <TypedRunParams
               v-if="triggerDefs.length"
               :key="`typed-${triggerForm.projectId}`"

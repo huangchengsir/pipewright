@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "<1 s",
+  title: "Run timing",
+  total: "Total elapsed",
+  queue: "Queue",
+  unrecorded: "Not recorded",
+  inProgress: "Run in progress",
+  critical: "Critical path",
+  criticalUnavailable: "The available record is insufficient to determine the critical path.",
+  noPhases: "No phase timings recorded. Existing step timings are shown when available.",
+  timeline: "Timing timeline",
+  seconds: "{seconds} s",
+  phase: {
+    checkout: "Checkout",
+    cacheRestore: "Restore dependency cache",
+    script: "Run script",
+    build: "Build",
+    deploy: "Deploy",
+  },
+};

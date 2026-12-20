@@ -417,6 +417,7 @@ func (p *WorkerPool) execute(runID string) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			log.Printf("[run] worker recovered from panic on run %s: %v", runID, rec)
+			sink.flushTimings()
 			sink.persistExecution()
 			// 幂等置 failed:按当前状态合法转移(panic 可能发生在转 running 之前,
 			// 此时来源仍是 queued,硬编码 running→failed 会破坏语义/RowsAffected=0)。
@@ -428,11 +429,17 @@ func (p *WorkerPool) execute(runID string) {
 
 	// Verify the persistent principal before reading configuration or secrets.
 	enabled, authErr := tenancy.Enabled(runCtx, p.svc.db)
-	var productRelease int
+	var productRelease, customNodeTrial int
 	if authErr == nil {
-		authErr = p.svc.db.QueryRowContext(runCtx, `SELECT COUNT(*) FROM mcp_run_requests m WHERE m.scope LIKE 'product-release:%' AND (m.run_id=? OR EXISTS (SELECT 1 FROM run_retry_attempts a WHERE a.run_id=? AND a.root_id=m.run_id))`, runID, runID).Scan(&productRelease)
+		authErr = p.svc.db.QueryRowContext(runCtx, `SELECT COALESCE(SUM(CASE WHEN m.scope LIKE 'product-release:%' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN m.scope LIKE 'custom-node-trial:%' THEN 1 ELSE 0 END),0)
+			FROM mcp_run_requests m WHERE (m.scope LIKE 'product-release:%' OR m.scope LIKE 'custom-node-trial:%')
+			AND (m.run_id=? OR EXISTS (SELECT 1 FROM run_retry_attempts a WHERE a.run_id=? AND a.root_id=m.run_id))`, runID, runID).Scan(&productRelease, &customNodeTrial)
 		if authErr == nil && productRelease != 0 {
 			runCtx = context.WithValue(runCtx, productReleaseKey{}, true)
+		}
+		if authErr == nil && customNodeTrial != 0 {
+			runCtx = context.WithValue(runCtx, customNodeTrialKey{}, true)
 		}
 	}
 	if authErr == nil && !enabled {
@@ -459,7 +466,7 @@ func (p *WorkerPool) execute(runID string) {
 			}
 		}
 	}
-	if authErr == nil && !enabled && productRelease != 0 {
+	if authErr == nil && !enabled && (productRelease != 0 || customNodeTrial != 0) {
 		checker, ok := p.svc.executionAuthorizer.(interface {
 			VerifyPrepared(context.Context, string) error
 		})
@@ -525,6 +532,7 @@ func (p *WorkerPool) execute(runID string) {
 		runnerEntered = true
 		runErr = p.runner.Run(runCtx, r, sink)
 	}
+	sink.flushTimings()
 
 	if errors.Is(runErr, ErrSuspended) {
 		// This is controller settlement, not a user-facing resource read. Preserve
@@ -561,13 +569,15 @@ func (p *WorkerPool) execute(runID string) {
 	// 用户取消或 pool 停机会取消 runCtx(此处尚未触发 defer cancel),runCtx.Err()!=nil 即此类。
 	// 这些 failed 非真实执行失败,自动诊断会误触发——白打 LLM + 解密 key,且诊断「被取消的 run」无意义。
 	// (手动诊断仍可在详情页触发;真实失败的 runCtx.Err()==nil 不受影响。)
-	if final == StatusFailed && p.diagnoseHook != nil && runCtx.Err() == nil {
+	if final == StatusFailed && p.diagnoseHook != nil && runCtx.Err() == nil && customNodeTrial == 0 {
 		p.runDiagnoseHook(runCtx, runID, readers.add())
 	}
 
 	// run 落任意终态后触发 best-effort 通知(Story 5.2;已注入钩子时)。绝不阻断 run 终态:
 	// 在独立 goroutine + recover 中调用,钩子失败仅记日志。未配路由的事件由 Router 内部保证不发送。
-	if p.notifyHook != nil {
+	// Completion hooks also start configured downstream runs. A trial is
+	// confined to its own project and does not trigger production chains.
+	if p.notifyHook != nil && customNodeTrial == 0 {
 		p.runNotifyHook(runCtx, runID, final, readers.add())
 	}
 }
@@ -641,6 +651,8 @@ func (p *WorkerPool) runNotifyHook(principalCtx context.Context, runID, finalSta
 type dbStepSink struct {
 	evidence     ExecutionEvidence
 	evidenceOnce sync.Once
+	timingMu     sync.Mutex
+	timings      []TimingSpan
 	svc          *service
 	runID        string
 	stepIDs      []string
@@ -748,7 +760,7 @@ func (d *dbStepSink) StepRunning(ctx context.Context, ordinal int) error {
 		return fmt.Errorf("run: inherited step cannot be executed")
 	}
 	now := time.Now().UTC()
-	nowStr := now.Format(time.RFC3339)
+	nowStr := now.Format(time.RFC3339Nano)
 	_, err := d.svc.db.ExecContext(ctx,
 		`UPDATE run_steps SET status = ?, started_at = COALESCE(started_at, ?) WHERE id = ?`,
 		StepRunning, nowStr, d.stepIDs[ordinal],
@@ -781,7 +793,7 @@ func (d *dbStepSink) StepDone(ctx context.Context, ordinal int, status string) e
 		return nil
 	}
 	now := time.Now().UTC()
-	nowStr := now.Format(time.RFC3339)
+	nowStr := now.Format(time.RFC3339Nano)
 	// 用后台 ctx 落库以容忍取消场景(失败步骤须被持久化)。
 	_, err := d.svc.db.ExecContext(context.Background(),
 		`UPDATE run_steps SET status = ?, finished_at = ? WHERE id = ?`,
@@ -874,7 +886,7 @@ func (d *dbStepSink) reconcile(runFinal string) {
 		target = StepSkipped
 	}
 	now := time.Now().UTC()
-	nowStr := now.Format(time.RFC3339)
+	nowStr := now.Format(time.RFC3339Nano)
 
 	// 用后台 ctx:取消场景下派生 ctx 已 Done,校正仍须持久化。
 	rows, err := d.svc.db.QueryContext(context.Background(),
@@ -958,6 +970,12 @@ func (d *dbStepSink) publish(ordinal int, status string, started, finished *time
 }
 
 type productReleaseKey struct{}
+type customNodeTrialKey struct{}
+
+func isCustomNodeTrial(ctx context.Context) bool {
+	on, _ := ctx.Value(customNodeTrialKey{}).(bool)
+	return on
+}
 
 // IsProductReleaseExecution is set only by the worker from durable server-owned
 // admission identity, never from the browser, MCP, or pipeline parameters.

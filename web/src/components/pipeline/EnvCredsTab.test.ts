@@ -1,11 +1,14 @@
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import type { Environment } from '../../api/pipelineSettings'
 import type { Server } from '../../api/servers'
 import type { Credential } from '../../api/credentials'
 import AppSelect from '../ui/AppSelect.vue'
 import EnvCredsTab from './EnvCredsTab.vue'
+
+beforeEach(() => { setActivePinia(createPinia()) })
 
 function environment(): Environment {
   return {
@@ -77,7 +80,7 @@ describe('EnvCredsTab', () => {
     const wrapper = mount(EnvCredsTab, { props: { environments: [environment()], credentials: [], disabled: true } })
     try {
       const buttons = wrapper.findAll<HTMLButtonElement>('.head-add,.env-del,.vfrom,.ev-del,.addrow button')
-      expect(buttons).toHaveLength(6)
+      expect(buttons).toHaveLength(7)
       for (const button of buttons) {
         expect(button.element.disabled).toBe(true)
         await button.trigger('click')

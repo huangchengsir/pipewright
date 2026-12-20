@@ -100,6 +100,8 @@ type BuildVar struct {
 	Value        string `json:"value,omitempty"`
 	CredentialID string `json:"credentialId,omitempty"`
 	MaskedValue  string `json:"maskedValue,omitempty"`
+	// SourceGroupID records a verified copy. The stored value remains authoritative.
+	SourceGroupID string `json:"sourceGroupId,omitempty"`
 }
 
 // Cache 是依赖缓存声明(开关 + 缓存路径列表)。
@@ -230,7 +232,11 @@ func NewSettingsService(db *sql.DB, v vault.Vault) SettingsService {
 // (如 library 的变量组——FR-8-13)。v 为 nil/未配置且存在 secret 引用 → ErrSettingsVaultUnconfigured。
 // 返回的 secret 项不含 MaskedValue(掩码回算请用 MaskedVarsFor)。
 func NormalizeVars(v vault.Vault, in []BuildVar) ([]BuildVar, error) {
-	return (&settingsService{vault: v}).normalizeVars(in)
+	out, err := (&settingsService{vault: v}).normalizeVars(in)
+	for i := range out {
+		out[i].SourceGroupID = ""
+	}
+	return out, err
 }
 
 // ApplyVarMasks 为一组变量的 secret 引用回算掩码(读 credentials.masked_value;明文从不入库),
@@ -300,20 +306,6 @@ func (s *settingsService) Save(ctx context.Context, projectID string, in Setting
 		return nil, err
 	}
 
-	// 持久化前剥离掩码字段(掩码绝不入库;明文 secret 从不存在于此结构)。
-	buildJSON, err := json.Marshal(toStoredBuild(build))
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: marshal build: %w", err)
-	}
-	envsJSON, err := json.Marshal(toStoredEnvironments(envs))
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: marshal environments: %w", err)
-	}
-	stepsJSON, err := json.Marshal(toStoredSteps(steps))
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: marshal steps: %w", err)
-	}
-
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	err = configstate.MutateProject(configstate.WithWriteAdmission(ctx, tenancy.LockAuthorization), s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
 		if err := tenancy.LockAuthorization(txctx, s.db); err != nil {
@@ -326,6 +318,26 @@ func (s *settingsService) Save(ctx context.Context, projectID string, in Setting
 			return err
 		}
 
+		previous, err := s.loadStored(txctx, projectID)
+		if err != nil {
+			return err
+		}
+		if err := s.admitVariableGroupCopies(txctx, q, previous, &build, envs, steps); err != nil {
+			return err
+		}
+		// Preserve references and omit response masks from persisted configuration.
+		buildJSON, err := json.Marshal(toStoredBuild(build))
+		if err != nil {
+			return fmt.Errorf("pipeline: marshal build: %w", err)
+		}
+		envsJSON, err := json.Marshal(toStoredEnvironments(envs))
+		if err != nil {
+			return fmt.Errorf("pipeline: marshal environments: %w", err)
+		}
+		stepsJSON, err := json.Marshal(toStoredSteps(steps))
+		if err != nil {
+			return fmt.Errorf("pipeline: marshal steps: %w", err)
+		}
 		for _, environment := range envs {
 			if err := tenancy.RegisterEnvironment(txctx, s.db, projectID, environment.Name); err != nil {
 				return err
@@ -355,6 +367,9 @@ func (s *settingsService) load(ctx context.Context, projectID string) (*Settings
 		return nil, err
 	}
 	if err := s.applyMasks(ctx, st); err != nil {
+		return nil, err
+	}
+	if err := s.filterVariableGroupOrigins(ctx, st); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -684,7 +699,7 @@ func (s *settingsService) normalizeVars(in []BuildVar) ([]BuildVar, error) {
 			id = uuid.NewString()
 		}
 
-		nv := BuildVar{ID: id, Key: key, Secret: v.Secret}
+		nv := BuildVar{ID: id, Key: key, Secret: v.Secret, SourceGroupID: strings.TrimSpace(v.SourceGroupID)}
 		if v.Secret {
 			credID := strings.TrimSpace(v.CredentialID)
 			if credID == "" {
@@ -800,11 +815,12 @@ func (s *settingsService) maskedFor(ctx context.Context, credID string) (string,
 // ---- 持久化形状(剥离掩码;明文 secret 从不存在于此结构) ----
 
 type storedVar struct {
-	ID           string `json:"id"`
-	Key          string `json:"key"`
-	Secret       bool   `json:"secret"`
-	Value        string `json:"value,omitempty"`
-	CredentialID string `json:"credentialId,omitempty"`
+	ID            string `json:"id"`
+	Key           string `json:"key"`
+	Secret        bool   `json:"secret"`
+	Value         string `json:"value,omitempty"`
+	CredentialID  string `json:"credentialId,omitempty"`
+	SourceGroupID string `json:"sourceGroupId,omitempty"`
 }
 
 type storedBuild struct {
@@ -846,7 +862,7 @@ type storedStep struct {
 func toStoredVars(in []BuildVar) []storedVar {
 	out := make([]storedVar, 0, len(in))
 	for _, v := range in {
-		sv := storedVar{ID: v.ID, Key: v.Key, Secret: v.Secret}
+		sv := storedVar{ID: v.ID, Key: v.Key, Secret: v.Secret, SourceGroupID: v.SourceGroupID}
 		if v.Secret {
 			sv.CredentialID = v.CredentialID // 仅引用,绝无明文
 		} else {

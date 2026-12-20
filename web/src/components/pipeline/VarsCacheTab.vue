@@ -21,6 +21,7 @@ import type {
 } from '../../api/pipelineSettings'
 import type { Credential } from '../../api/credentials'
 import AppSelect from '../ui/AppSelect.vue'
+import ImportVariableGroup from './ImportVariableGroup.vue'
 
 interface Props {
   build: BuildConfig
@@ -103,6 +104,7 @@ function buildKey(b: BuildConfig): string {
       value: v.value ?? '',
       credentialId: v.credentialId ?? '',
       maskedValue: v.maskedValue ?? '',
+      sourceGroupId: v.sourceGroupId ?? '',
     })),
     cacheEnabled: !!b.cache?.enabled,
     cachePaths: (b.cache?.paths ?? []).map((p) => p.trim()).filter(Boolean),
@@ -128,6 +130,10 @@ function addVar(secret: boolean): void {
     value: secret ? undefined : '',
     credentialId: secret ? '' : undefined,
   })
+}
+
+function addGroupVariables(copies: BuildVar[]): void {
+  vars.value.push(...copies.map((value) => ({ ...value, _key: keySeq++ })))
 }
 
 function removeVar(rowKey: number): void {
@@ -251,6 +257,7 @@ function maskFor(row: VarRow): string {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
           {{ t('pipelinePanels.vcAddVaultSecret') }}
         </button>
+        <ImportVariableGroup :existing="vars" :disabled="disabled" @copied="addGroupVariables" />
       </div>
     </section>
 

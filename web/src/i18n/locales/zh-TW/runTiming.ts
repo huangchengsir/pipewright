@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "不到 1 秒",
+  title: "執行耗時",
+  total: "總耗時",
+  queue: "排隊",
+  unrecorded: "未記錄",
+  inProgress: "執行尚未結束",
+  critical: "關鍵路徑",
+  criticalUnavailable: "目前的記錄不足以判斷關鍵路徑。",
+  noPhases: "這次執行沒有實測階段記錄，可查看已有的步驟時間。",
+  timeline: "耗時時間軸",
+  seconds: "{seconds} 秒",
+  phase: {
+    checkout: "擷取程式碼",
+    cacheRestore: "還原依賴快取",
+    script: "執行指令碼",
+    build: "建置",
+    deploy: "部署",
+  },
+};

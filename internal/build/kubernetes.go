@@ -270,9 +270,11 @@ func (b *Builder) runKubernetesJob(ctx context.Context, r *run.Run, j pipeline.J
 	if p.adopted {
 		o, e = b.kubernetesController.VerifyReuse(ctx, p.operation.ID, p.operation.IntentHash)
 	} else {
+		endDeploy := run.MeasureTiming(ctx, rep, 0, run.TimingDeploy)
 		o, e = b.kubernetesController.Run(ctx, p.operation.ID, p.operation.OwnerEpoch, func(phase, code string) {
 			_ = rep.Log(ctx, streamStdout, fmt.Sprintf("kubernetes %s: %s", phase, code))
 		})
+		endDeploy()
 	}
 	if recorder, ok := rep.(interface{ recordKubernetes(kubernetes.Operation) }); ok {
 		recorder.recordKubernetes(o)

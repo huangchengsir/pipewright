@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceUsageButton from '../components/ResourceUsageButton.vue'
+import CustomNodeVersions from '../components/library/CustomNodeVersions.vue'
 /**
  * 复用库(Library)— FR-8-13:流水线模板 + 变量组。
  *
@@ -570,6 +572,7 @@ onMounted(() => {
             <li v-if="g.vars.length === 0" class="vg-var vg-var--more">{{ t('library.noVars') }}</li>
           </ul>
           <div class="vg-card-foot">
+            <ResourceUsageButton kind="variable_group" :resource-id="g.id" :name="g.name" />
             <PermissionGate :query="{action:'variable_group.edit',resourceId:g.id}"><button class="btn-secondary btn-sm" @click="openEditGroup(g)">{{ t('library.edit') }}</button></PermissionGate>
             <PermissionGate :query="{action:'variable_group.delete',resourceId:g.id}"><button class="link-danger" @click="removeGroup(g)">{{ t('library.delete') }}</button></PermissionGate>
           </div>
@@ -618,6 +621,8 @@ onMounted(() => {
           <div class="cn-card-foot">
             <span class="cn-time">{{ t('library.updatedAt', { time: new Date(n.updatedAt).toLocaleDateString() }) }}</span>
             <div class="cn-card-actions">
+              <ResourceUsageButton kind="custom_node" :resource-id="n.id" :name="n.name" />
+              <CustomNodeVersions :node="n" />
               <PermissionGate :query="{action:'custom_node.edit',resourceId:n.id}"><button class="btn-secondary btn-sm" @click="openEditCustomNode(n)">{{ t('library.edit') }}</button></PermissionGate>
               <PermissionGate :query="{action:'custom_node.delete',resourceId:n.id}"><button class="link-danger" @click="removeCustomNode(n)">{{ t('library.delete') }}</button></PermissionGate>
             </div>
@@ -1001,6 +1006,7 @@ onMounted(() => {
 }
 .cn-card-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
@@ -1014,8 +1020,10 @@ onMounted(() => {
 .cn-card-actions {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.35rem;
 }
+.cn-card-actions :deep(button) { white-space: nowrap; }
 
 /* Custom-node editor — read-only type display + empty-params hint */
 .cn-type-readonly {

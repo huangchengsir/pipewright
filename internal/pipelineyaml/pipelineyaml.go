@@ -45,7 +45,7 @@ func Parse(data []byte) (pipeline.Config, error) {
 				return pipeline.Config{}, fmt.Errorf("%w: 阶段 #%d 的任务 #%d: %s", ErrParse, si+1, ji+1, err)
 			}
 			jobs = append(jobs, pipeline.Job{
-				ID: job.ID, Name: job.Name, Type: job.Type, Summary: job.Summary, Needs: job.Needs, Config: cfg,
+				ID: job.ID, Name: job.Name, Type: job.Type, Summary: job.Summary, Needs: job.Needs, Config: cfg, ReusableNode: job.ReusableNode,
 			})
 		}
 		stages = append(stages, pipeline.Stage{

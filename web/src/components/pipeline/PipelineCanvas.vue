@@ -213,8 +213,8 @@ function onPickerSelect(type: string): void {
     if (type === 'deploy_kubernetes') {
       const stage = props.stages.find(s=>s.id===p.stageId)
       if (!stage || !isKubernetesStage(stage)) { kubernetesNotice.value = t('kubernetes.separateStage'); closePicker(); return }
-      updateJob(p.stageId,p.jobId,{type,config:{timeoutSeconds:'300'},needs:undefined})
-    } else updateJob(p.stageId, p.jobId, { type })
+      updateJob(p.stageId,p.jobId,{type,config:{timeoutSeconds:'300'},needs:undefined,reusableNode:undefined})
+    } else updateJob(p.stageId, p.jobId, { type, reusableNode: undefined })
   }
   closePicker()
 }
@@ -226,6 +226,7 @@ function onPickerSelect(type: string): void {
 function onPickerSelectCustom(node: CustomNode): void {
   if (props.readOnly) return
   const p = picker.value
+  const reusableNode = node.latestVersion ? { nodeId: node.id, version: node.latestVersion } : undefined
   // config 快照转字符串 KV(Job.config 为 string KV;后端以 any 存,值实为字符串)。
   const config: Record<string, string> = {}
   for (const [k, v] of Object.entries(node.config ?? {})) {
@@ -240,12 +241,20 @@ function onPickerSelectCustom(node: CustomNode): void {
       type:    node.nodeType,
       summary: node.summary ?? '',
       config,
+      reusableNode,
       ...(p.needs.length ? { needs: [...p.needs] } : {}),
     }
     addJobToStage(p.stageId, newJob)
   } else {
-    updateJob(p.stageId, p.jobId, { type: node.nodeType, summary: node.summary ?? '', config })
+    updateJob(p.stageId, p.jobId, { type: node.nodeType, summary: node.summary ?? '', config, reusableNode })
   }
+  closePicker()
+}
+
+function onPickerLinkCustom(node: CustomNode): void {
+  const p = picker.value
+  if (props.readOnly || p.mode !== 'change' || p.current !== node.nodeType || !node.latestVersion) return
+  updateJob(p.stageId, p.jobId, { reusableNode: { nodeId: node.id, version: node.latestVersion } })
   closePicker()
 }
 
@@ -511,6 +520,7 @@ function handleDrawerUpdate(patch: Partial<PipelineJob>): void {
       :title="picker.mode === 'change' ? t('pipelineCanvas.pickerTitleChange') : t('pipelineCanvas.pickerTitleAdd')"
       @select="onPickerSelect"
       @select-custom="onPickerSelectCustom"
+      @link-custom="onPickerLinkCustom"
       @close="closePicker"
     />
   </div>

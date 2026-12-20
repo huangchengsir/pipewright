@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceUsageButton from '../../components/ResourceUsageButton.vue'
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import PermissionGate from '../../components/PermissionGate.vue'
 import AppSelect from '../../components/ui/AppSelect.vue'
@@ -457,7 +458,7 @@ async function handleTest(s: Server): Promise<void> {
       </template>
 
       <ul v-else class="server-list">
-        <PermissionGate v-for="s in servers" :key="permissions.activeTeam+'/'+s.id" :query="{action:'server.inspect',resourceId:s.id}"><li class="server-row">
+        <PermissionGate v-for="s in servers" :key="permissions.activeTeam+'/'+s.id" :query="{action:'server.inspect',resourceId:s.id}"><li :id="'usage-server-' + s.id" class="server-row">
           <div class="server-main">
             <div class="server-name">{{ s.name }}</div>
             <div v-if="s.metricsAuthorizationState" class="monitoring-authorization" :title="t('settingsServers.monitoringHint')">
@@ -491,6 +492,7 @@ async function handleTest(s: Server): Promise<void> {
             <PermissionGate :query="executionQueries(s)"><button class="btn-ghost" @click="openLogsModal(s)">{{ t('settingsServers.logs') }}</button></PermissionGate>
             <PermissionGate :query="executionQueries(s, 'server.terminal')"><button class="btn-ghost" @click="openTerminal(s)">{{ t('settingsServers.terminal') }}</button></PermissionGate>
             <PermissionGate :query="executionQueries(s)"><button class="btn-ghost" @click="openOpsModal(s)">{{ t('settingsServers.serviceOps') }}</button></PermissionGate>
+            <ResourceUsageButton kind="server" :resource-id="s.id" :name="s.name" />
             <PermissionGate :query="{action:'server.edit',resourceId:s.id}"><button class="btn-ghost" @click="openEditModal(s)">{{ t('settingsServers.edit') }}</button></PermissionGate>
             <PermissionGate :query="{action:'server.delete',resourceId:s.id}"><button class="btn-ghost btn-danger" @click="openDeleteModal(s)">{{ t('settingsServers.delete') }}</button></PermissionGate>
           </div>
@@ -783,6 +785,8 @@ async function handleTest(s: Server): Promise<void> {
 .server-list {
   list-style: none;
 }
+.server-row:target { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+
 .server-row {
   display: flex;
   justify-content: space-between;

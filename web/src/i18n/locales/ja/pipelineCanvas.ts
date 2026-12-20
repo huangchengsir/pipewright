@@ -107,5 +107,7 @@ export default {
   loading: '読み込み中…',
   customBadge: 'カスタム',
   savedCustomNode: '保存済みのカスタムノード',
+  linkReusableNode: "ローカル設定を保持して関連付け",
+  reusableVersionUnavailable: "再利用ノードのバージョンを読み込めませんでした。",
   currentBadge: '現在',
 }

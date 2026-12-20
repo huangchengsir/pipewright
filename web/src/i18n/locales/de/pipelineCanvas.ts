@@ -107,5 +107,7 @@ export default {
   loading: 'Wird geladen…',
   customBadge: 'Benutzerdefiniert',
   savedCustomNode: 'Gespeicherter benutzerdefinierter Knoten',
+  linkReusableNode: "Verknüpfen und lokale Einstellungen beibehalten",
+  reusableVersionUnavailable: "Version konnte nicht geladen werden.",
   currentBadge: 'Aktuell',
 }

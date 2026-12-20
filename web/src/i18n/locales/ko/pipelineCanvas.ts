@@ -107,5 +107,7 @@ export default {
   loading: '로딩 중…',
   customBadge: '사용자 정의',
   savedCustomNode: '저장된 사용자 정의 노드',
+  linkReusableNode: "로컬 설정을 유지하며 연결",
+  reusableVersionUnavailable: "재사용 노드 버전을 불러오지 못했습니다.",
   currentBadge: '현재',
 }

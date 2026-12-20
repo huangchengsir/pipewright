@@ -228,7 +228,11 @@ func NewServer(d Dependencies, verify VerifyFunc, requestContexts ...context.Con
 					break
 				}
 				jobsLeft--
-				jobs = append(jobs, map[string]any{"name": d.safeText(job.Name), "type": d.safeText(job.Type)})
+				summary := map[string]any{"name": d.safeText(job.Name), "type": d.safeText(job.Type)}
+				if job.ReusableNode != nil {
+					summary["reusableNodeVersion"] = job.ReusableNode.Version
+				}
+				jobs = append(jobs, summary)
 			}
 			stages = append(stages, map[string]any{"name": d.safeText(stage.Name), "type": d.safeText(stage.Kind), "requiresHumanApproval": stage.Gate, "jobs": jobs})
 		}

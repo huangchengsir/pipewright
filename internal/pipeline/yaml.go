@@ -32,12 +32,13 @@ type YAMLStage struct {
 }
 
 type YAMLJob struct {
-	ID      string      `yaml:"id,omitempty"`
-	Name    string      `yaml:"name"`
-	Type    string      `yaml:"type"`
-	Summary string      `yaml:"summary,omitempty"`
-	Needs   []string    `yaml:"needs,omitempty"`
-	Script  *YAMLScript `yaml:"script,omitempty"`
+	ID           string              `yaml:"id,omitempty"`
+	Name         string              `yaml:"name"`
+	Type         string              `yaml:"type"`
+	Summary      string              `yaml:"summary,omitempty"`
+	Needs        []string            `yaml:"needs,omitempty"`
+	ReusableNode *ReusableNodeSource `yaml:"reusableNode,omitempty"`
+	Script       *YAMLScript         `yaml:"script,omitempty"`
 	// Parse as a string map for v1, or as structured JSON-compatible data for v2.
 	Config yaml.Node `yaml:"config,omitempty"`
 }
@@ -55,7 +56,7 @@ func renderYAML(spec Spec) (string, error) {
 	for _, stage := range spec.Stages {
 		jobs := make([]YAMLJob, 0, len(stage.Jobs))
 		for _, job := range stage.Jobs {
-			node := YAMLJob{ID: job.ID, Name: job.Name, Type: job.Type, Summary: job.Summary, Needs: job.Needs}
+			node := YAMLJob{ID: job.ID, Name: job.Name, Type: job.Type, Summary: job.Summary, Needs: job.Needs, ReusableNode: job.ReusableNode}
 			if len(job.Config) != 0 {
 				if err := node.Config.Encode(yamlConfigValue(job.Config)); err != nil {
 					return "", fmt.Errorf("pipeline: encode yaml config: %w", err)

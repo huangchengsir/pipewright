@@ -107,5 +107,7 @@ export default {
   loading: '載入中…',
   customBadge: '自訂',
   savedCustomNode: '已儲存的自訂節點',
+  linkReusableNode: "關聯並保留設定",
+  reusableVersionUnavailable: "讀取共用節點版本失敗，請重試",
   currentBadge: '目前',
 }

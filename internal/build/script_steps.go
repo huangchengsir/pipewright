@@ -81,7 +81,9 @@ func (b *Builder) runScriptStep(ctx context.Context, sink run.StepSink, ordinal 
 	if err != nil {
 		return err
 	}
+	endScript := run.MeasureTiming(ctx, sink, ordinal, run.TimingScript)
 	code, err := b.driver.RunToolchain(ctx, step.Image, workspace, workdir, env, cmd, step.Resource, opts, onLine)
+	endScript()
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return run.ErrCanceled
 	}

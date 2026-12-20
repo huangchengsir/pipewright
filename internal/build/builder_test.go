@@ -230,7 +230,7 @@ func TestBuildCommandOutcome(t *testing.T) {
 			if err := builder.runScriptStep(ctx, sink, 0, step, dir); !errors.Is(err, ErrBuildFailed) {
 				t.Fatalf("local script reported apparent success or wrong error: %v", err)
 			}
-			if err := builder.runScriptOnDriver(ctx, driver, nil, step, dir); !errors.Is(err, ErrBuildFailed) {
+			if err := builder.runScriptOnDriver(ctx, driver, nil, step, dir, nil); !errors.Is(err, ErrBuildFailed) {
 				t.Fatalf("remote script reported apparent success or wrong error: %v", err)
 			}
 		})

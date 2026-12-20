@@ -66,6 +66,24 @@ const ServerTerminal = () => import('../views/ServerTerminal.vue')
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to) {
+    if (!to.hash.startsWith('#usage-')) return false
+    const id = to.hash.slice(1)
+    if (document.getElementById(id)) return { el: to.hash }
+    return new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.getElementById(id)) finish()
+      })
+      const timeout = window.setTimeout(finish, 1600)
+      function finish() {
+        observer.disconnect()
+        window.clearTimeout(timeout)
+        if (router.currentRoute.value.fullPath !== to.fullPath || !document.getElementById(id)) resolve(false)
+        else resolve({ el: to.hash })
+      }
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+  },
   routes: [
  {path: '/database-recovery',name:'database-recovery',component:SettingsDatabase,props:{recovery:true},meta:{public:true}},
     // ——— Shell-outside: Login (no rail) ———

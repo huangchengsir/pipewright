@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "不到 1 秒",
+  title: "运行耗时",
+  total: "总耗时",
+  queue: "排队",
+  unrecorded: "未记录",
+  inProgress: "运行尚未结束",
+  critical: "关键路径",
+  criticalUnavailable: "当前记录不足以判断关键路径。",
+  noPhases: "此运行没有实测阶段记录，可查看已有的步骤时间。",
+  timeline: "耗时时间轴",
+  seconds: "{seconds} 秒",
+  phase: {
+    checkout: "拉取代码",
+    cacheRestore: "恢复依赖缓存",
+    script: "执行脚本",
+    build: "构建",
+    deploy: "部署",
+  },
+};

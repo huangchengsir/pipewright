@@ -57,6 +57,7 @@ import ReleaseGuardPanel from "../components/run/ReleaseGuardPanel.vue";
 import ReleaseGuardAttach from "../components/run/ReleaseGuardAttach.vue";
 import LocalDockerDeploymentFields from "../components/run/LocalDockerDeploymentFields.vue";
 import RunRetryPanel from "../components/run/RunRetryPanel.vue";
+import RunTimingPanel from "../components/run/RunTimingPanel.vue";
 import PermissionGate from "../components/PermissionGate.vue";
 import { usePermission, usePermissions } from "../composables/usePermission";
 import AppButton from "../components/ui/AppButton.vue";
@@ -737,11 +738,11 @@ function startSse(): void {
   const gen = runGeneration;
   const id = runId.value;
   cleanupSse = subscribeRunEvents(id, {
-    onStatus({ status }) {
+    onStatus({ status, timingSpans }) {
       if (!scope.active()||gen !== runGeneration || id !== runId.value) return;
       void recovery.refresh();
       if (!run.value) return;
-      run.value = { ...run.value, status };
+      run.value = { ...run.value, status, timingSpans: timingSpans ?? run.value.timingSpans };
       // Approval gate (8-4): load pending stage when blocked; clear once resumed.
       if (status === "waiting_approval") void loadApprovals();
       else pendingApproval.value = null;
@@ -1367,6 +1368,8 @@ function nodeClass(status: StepStatus): string {
             </PermissionGate>
           </div>
         </div>
+
+        <RunTimingPanel :key="run.id" :run="run" :context="recovery.context.value" />
 
         <!-- ══════════════════════════════════════════════════════════════
              5-STATE SECTION — driven by run.status

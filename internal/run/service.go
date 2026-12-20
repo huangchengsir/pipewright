@@ -231,7 +231,8 @@ func AuthorizeManualStart(ctx context.Context, svc Service, projectID string) er
 // No HTTP request or workflow configuration can supply the prepared object.
 func CreatePrepared(ctx context.Context, svc Service, projectID string, trigger Trigger, prepared *PreparedExecution, guard func(context.Context) error) (*Run, error) {
 	s, ok := svc.(*service)
-	if !ok || prepared == nil || guard == nil || s.executionAuthorizer == nil || !strings.HasPrefix(trigger.IdempotencyScope, "product-release:") || !validIdempotency(trigger) || configstate.Queryer(ctx, s.db) != s.db {
+	frozenScope := strings.HasPrefix(trigger.IdempotencyScope, "product-release:") || strings.HasPrefix(trigger.IdempotencyScope, "custom-node-trial:")
+	if !ok || prepared == nil || guard == nil || s.executionAuthorizer == nil || !frozenScope || !validIdempotency(trigger) || configstate.Queryer(ctx, s.db) != s.db {
 		return nil, ErrIdempotencyUnavailable
 	}
 	return s.create(ctx, projectID, trigger, prepared, guard)
@@ -562,15 +563,19 @@ func (s *service) idempotentRun(ctx context.Context, t Trigger) (*Run, bool, err
 }
 
 func (s *service) Get(ctx context.Context, id string) (*Run, error) {
+	return s.get(ctx, id, false)
+}
+
+func (s *service) get(ctx context.Context, id string, withTimings bool) (*Run, error) {
 	var out *Run
 	err := configstate.WithReadTxContext(ctx, s.db, func(txctx context.Context, _ configstate.DBTX) error {
 		var err error
-		out, err = s.getAuthorized(txctx, id)
+		out, err = s.getAuthorized(txctx, id, withTimings)
 		return err
 	})
 	return out, err
 }
-func (s *service) getAuthorized(ctx context.Context, id string) (*Run, error) {
+func (s *service) getAuthorized(ctx context.Context, id string, withTimings bool) (*Run, error) {
 	if predicate, active, err := tenancy.DeploymentMetadataPredicate(ctx, s.db, "pr.id"); active {
 		if err != nil {
 			return nil, err
@@ -679,6 +684,14 @@ func (s *service) getAuthorized(ctx context.Context, id string) (*Run, error) {
 		return nil, err
 	}
 	r.Steps = steps
+	if withTimings {
+		var timingJSON sql.NullString
+		if err := configstate.Queryer(ctx, s.db).QueryRowContext(ctx,
+			"SELECT timing_spans_json FROM pipeline_runs WHERE id = ?", id).Scan(&timingJSON); err != nil {
+			return nil, fmt.Errorf("run: load timings: %w", err)
+		}
+		r.TimingSpans = decodeTimingSpans(timingJSON)
+	}
 	return &r, nil
 }
 
@@ -937,7 +950,7 @@ func (s *service) Cancel(ctx context.Context, id string) (*Run, error) {
 				return err
 			}
 		}
-		now := time.Now().UTC().Format(time.RFC3339)
+		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if _, err := q.ExecContext(txctx, "UPDATE run_steps SET status=CASE WHEN status='pending' THEN 'skipped' ELSE 'failed' END,finished_at=? WHERE run_id=? AND status NOT IN ('success','failed','skipped')", now, id); err != nil {
 			return err
 		}

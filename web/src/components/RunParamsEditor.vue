@@ -4,13 +4,12 @@
  *
  * Self-contained row state; emits the normalized `Record<string,string>` via
  * v-model on every edit. Blank-key rows are dropped on normalize; later keys win
- * on collision. Remount (via :key) to reset — the editor seeds its rows from the
- * initial modelValue once on mount and owns them thereafter.
+ * on collision. An external change, such as selecting a preset, refreshes the rows.
  *
  * Values are plain text injected as container env (PW_<KEY>); secrets should use
  * a vault reference, never a raw param — surfaced in the hint below.
  */
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -45,6 +44,19 @@ function normalize(): Record<string, string> {
   }
   return out
 }
+
+watch(() => props.modelValue, next => {
+  const current = normalize()
+  const entries = Object.entries(next)
+  if (entries.length === Object.keys(current).length && entries.every(([key, value]) =>
+    Object.hasOwn(current, key) && current[key] === value,
+  )) return
+  const previous = new Map(rows.value.map(row => [row.key.trim(), row.rid]))
+  rows.value = [
+    ...entries.map(([key, value]) => ({rid: previous.get(key) ?? ++ridSeq, key, value})),
+    ...rows.value.filter(row => !row.key.trim()),
+  ]
+})
 
 function commit(): void {
   emit('update:modelValue', normalize())

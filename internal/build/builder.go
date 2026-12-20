@@ -252,7 +252,9 @@ func (b *Builder) Run(ctx context.Context, r *run.Run, sink run.StepSink) error 
 	}
 	defer func() { _ = os.RemoveAll(workspace) }() // 宿主零污染
 
+	endCheckout := run.MeasureTiming(ctx, sink, 0, run.TimingCheckout)
 	resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, workspace)
+	endCheckout()
 	if cerr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return b.cancelAt(ctx, sink, 0)
@@ -286,7 +288,7 @@ func (b *Builder) Run(ctx context.Context, r *run.Run, sink run.StepSink) error 
 		cc = jobCacheConfig{}
 	}
 	if buildConfig.ArtifactType == pipeline.ArtifactJAR {
-		b.restoreCache(ctx, b.lineSink(sink, 1), cc, r.Trigger.Branch, workspace)
+		b.restoreCache(ctx, b.lineSink(sink, 1), cc, r.Trigger.Branch, workspace, sink, 1)
 	}
 	localTag, artifact, berr := b.build(ctx, sink, 1, proj, buildConfig, workspace, commitTag)
 	if berr != nil {
@@ -348,7 +350,7 @@ func (b *Builder) Run(ctx context.Context, r *run.Run, sink run.StepSink) error 
 			return err
 		}
 		cs.Env = scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, nil, cs.Env)
-		b.restoreCache(ctx, b.lineSink(sink, ordinal), cc, r.Trigger.Branch, workspace)
+		b.restoreCache(ctx, b.lineSink(sink, ordinal), cc, r.Trigger.Branch, workspace, sink, ordinal)
 		serr := b.scriptEvidenceBuilder(sink).runScriptStep(ctx, sink, ordinal, cs, workspace, cc)
 		if serr != nil {
 			if errors.Is(serr, run.ErrCanceled) || errors.Is(ctx.Err(), context.Canceled) {
@@ -459,7 +461,9 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 			return "", nil, errors.New("invalid build image reference")
 		}
 		run.RecordExecution(sink, run.ExecutionReal)
+		endBuild := run.MeasureTiming(ctx, sink, ordinal, run.TimingBuild)
 		code, err := b.driver.Build(ctx, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
+		endBuild()
 		if err := buildCommandError(code, err); err != nil {
 			return "", nil, err
 		}
@@ -490,7 +494,9 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 			buildCmd = mavenCacheCommand(buildCmd, "/src", parseCacheConfig(pipeline.Job{}, cfg.Cache))
 		}
 		run.RecordExecution(sink, run.ExecutionReal)
+		endBuild := run.MeasureTiming(ctx, sink, ordinal, run.TimingBuild)
 		code, err := b.driver.RunToolchain(ctx, image, workspace, "/src", env, buildCmd, pipeline.Resource{}, ToolchainRunOptions{}, onLine)
+		endBuild()
 		if err := buildCommandError(code, err); err != nil {
 			return "", nil, err
 		}

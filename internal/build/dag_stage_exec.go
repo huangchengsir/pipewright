@@ -161,7 +161,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 				jr := rep.JobReporter(jb.ID)
 				if strings.TrimSpace(jb.Type) == "git_source" {
 					if _, enabled := run.SourceFromContext(ctx); enabled {
-						if err := b.resolveRunSource(ctx, r); err != nil {
+						if err := b.resolveRunSource(ctx, r, jr); err != nil {
 							_ = jr.Log(ctx, streamStderr, "source checkout or commit binding failed")
 							_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
 							return err
@@ -227,7 +227,9 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			workspace = ws
 			defer func() { _ = os.RemoveAll(workspace) }() // 宿主零污染
 
+			endCheckout := run.MeasureTiming(ctx, rep, -1, run.TimingCheckout)
 			resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, workspace)
+			endCheckout()
 			if cerr != nil {
 				if errors.Is(ctx.Err(), context.Canceled) {
 					return run.ErrCanceled
@@ -575,7 +577,9 @@ func (b *Builder) cloneJobWorkspace(ctx context.Context, r *run.Run, proj *proje
 	}
 	cleanup := func() { _ = os.RemoveAll(ws) }
 
+	endCheckout := run.MeasureTiming(ctx, rep, 0, run.TimingCheckout)
 	resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, ws)
+	endCheckout()
 	if cerr != nil {
 		cleanup()
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -737,7 +741,9 @@ func (b *Builder) runDeployJobWithEnvironment(ctx context.Context, rep dagrun.St
 	}
 	run.RecordExecution(rep, run.ExecutionReal)
 	recordExternalOutcome(rep, "unknown")
+	endDeploy := run.MeasureTiming(ctx, rep, 0, run.TimingDeploy)
 	results, err := b.deployer.DeployForStage(dctx, runID, serverIDs, cfg, strategy)
+	endDeploy()
 	if recorder, ok := rep.(interface {
 		recordTargets([]runretry.TargetReceipt)
 	}); ok {
@@ -1292,7 +1298,10 @@ type reporterSink struct {
 }
 
 func (s *reporterSink) RecordExecution(mode string) { run.RecordExecution(s.rep, mode) }
-func (s *reporterSink) delivery(outcome string)     { recordExternalOutcome(s.rep, outcome) }
+func (s *reporterSink) RecordTiming(ctx context.Context, ordinal int, span run.TimingSpan) {
+	run.RecordTiming(ctx, s.rep, ordinal, span)
+}
+func (s *reporterSink) delivery(outcome string) { recordExternalOutcome(s.rep, outcome) }
 
 func (s *reporterSink) Plan(context.Context, []run.StepDecl) error          { return nil }
 func (s *reporterSink) StepRunning(context.Context, int) error              { return nil }

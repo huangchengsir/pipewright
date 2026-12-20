@@ -1,5 +1,5 @@
 import {beforeEach,afterEach,it,expect,vi} from 'vitest'
-import {mount,flushPromises,type VueWrapper} from '@vue/test-utils'
+import { DOMWrapper, mount,flushPromises,type VueWrapper} from '@vue/test-utils'
 import {createPinia,setActivePinia} from 'pinia'
 import {createMemoryHistory,createRouter,RouterView} from 'vue-router'
 import Runs from './Runs.vue'
@@ -8,11 +8,12 @@ import DiagnosisStats from './settings/SettingsDiagnosisStats.vue'
 import {HttpError} from '../api/http'
 import {useSessionStore} from '../stores/session'
 import {usePermissionStore} from '../stores/permissions'
+const runPortal = () => new DOMWrapper(document.body)
 const api=vi.hoisted(()=>({decisions:vi.fn(),runs:vi.fn(),projects:vi.fn(),trigger:vi.fn(),parameters:vi.fn(),servers:vi.fn(),metrics:vi.fn(),stats:vi.fn()}))
 vi.mock('../api/access',()=>({access:{decisions:api.decisions}}))
 vi.mock('../api/runs',()=>({listRuns:api.runs,triggerManual:api.trigger}))
 vi.mock('../api/projects',()=>({listProjects:api.projects}))
-vi.mock('../api/parameters',()=>({getParameters:api.parameters,validateParamValues:()=>null}))
+vi.mock('../api/parameters',()=>({getParameters:api.parameters,getParameterPresets:async()=>({items:[],allowedKeys:[]}),validateParamValues:()=>null}))
 vi.mock('../api/servers',()=>({listServers:api.servers,getAllServerMetrics:api.metrics}))
 vi.mock('../api/settings',()=>({getDiagnosisStats:api.stats}))
 vi.mock('../components/ops/ContainerAiPanel.vue',()=>({default:{props:['initialServerIds'],template:'<div class="ai-test" :data-targets="JSON.stringify(initialServerIds)">AI</div>'}}))
@@ -23,10 +24,10 @@ const stats={totalFeedback:1,thumbsUp:1,thumbsDown:0,accuracy:1,recentTrend:[],r
 async function settle(){for(let i=0;i<6;i++)await flushPromises()}
 beforeEach(()=>{vi.resetAllMocks();setActivePinia(createPinia());useSessionStore().setUser({userId:'u',username:'member',multiTenant:true});usePermissionStore().setTeam('t');allow=new Set(['run.read:r1','pipeline.read:p1','run.start:p1','server.inspect:s1','opschat.create:new-resource']);api.decisions.mockImplementation(async(team:string,qs:{action:string;resourceId:string}[])=>({userId:'u',teamId:team,modeEpoch:1,revision:1,catalogVersion:1,allowed:qs.map(q=>allow.has(q.action+':'+q.resourceId))}));api.runs.mockResolvedValue({items:[row],total:1,page:1});api.projects.mockResolvedValue([{id:'p1',name:'Project',defaultBranch:'main'}]);api.trigger.mockResolvedValue({id:'created'});api.parameters.mockResolvedValue([]);api.servers.mockResolvedValue([{id:'s1',name:'Private server'}]);api.metrics.mockResolvedValue([metric]);api.stats.mockResolvedValue(stats);vi.spyOn(window,'scrollTo').mockImplementation(()=>{})})
 afterEach(()=>{w?.unmount();w=undefined;vi.useRealTimers()})
-async function runs(){const router=createRouter({history:createMemoryHistory(),routes:[{path:'/runs',name:'runs',component:Runs},{path:'/runs/:id',name:'run-detail',component:{template:'<div>detail</div>'}}]});await router.push('/runs');await router.isReady();w=mount(RouterView,{attachTo:document.body,global:{plugins:[router],stubs:{Teleport:true}}});await settle();return router}
+async function runs(){const router=createRouter({history:createMemoryHistory(),routes:[{path:'/runs',name:'runs',component:Runs},{path:'/runs/:id',name:'run-detail',component:{template:'<div>detail</div>'}}]});await router.push('/runs');await router.isReady();w=mount(RouterView,{attachTo:document.body,global:{plugins:[router]}});await settle();return router}
 it('sends run list with fixed team and hides unauthorized manual trigger',async()=>{allow.delete('run.start:p1');await runs();expect(api.runs.mock.calls[0][1].headers['X-Pipewright-Team']).toBe('t');expect(w!.find('a.run-row').exists()).toBe(true);expect(w!.find('header .btn-run').exists()).toBe(false)})
-it('submits an allowed manual run with fixed identity and opens its new detail',async()=>{const router=await runs();await w!.get('header .btn-run').trigger('click');await settle();await w!.get('#trigger-project').setValue('p1');await settle();await w!.get('#trigger-branch').setValue('main');await settle();(w!.get('.modal-form button[type=submit]').element as HTMLButtonElement).click();await settle();expect(api.trigger).toHaveBeenCalledExactlyOnceWith('p1',{branch:'main'},expect.objectContaining({headers:{'X-Pipewright-Team':'t'},signal:expect.any(AbortSignal)}));expect(router.currentRoute.value.params.id).toBe('created')})
-it('blocks a forced form submit after run.start is revoked',async()=>{await runs();await w!.get('header .btn-run').trigger('click');await settle();await w!.get('#trigger-project').setValue('p1');await w!.get('#trigger-branch').setValue('main');allow.delete('run.start:p1');usePermissionStore().invalidate();await settle();await w!.get('.modal-form').trigger('submit');await settle();expect(api.trigger).not.toHaveBeenCalled()})
+it('submits an allowed manual run with fixed identity and opens its new detail',async()=>{const router=await runs();await w!.get('header .btn-run').trigger('click');await settle();await runPortal().get('#trigger-project').setValue('p1');await settle();await runPortal().get('#trigger-branch').setValue('main');await settle();(runPortal().get('.modal-form button[type=submit]').element as HTMLButtonElement).click();await settle();expect(api.trigger).toHaveBeenCalledExactlyOnceWith('p1',{branch:'main'},expect.objectContaining({headers:{'X-Pipewright-Team':'t'},signal:expect.any(AbortSignal)}));expect(router.currentRoute.value.params.id).toBe('created')})
+it('blocks a forced form submit after run.start is revoked',async()=>{await runs();await w!.get('header .btn-run').trigger('click');await settle();await runPortal().get('#trigger-project').setValue('p1');await runPortal().get('#trigger-branch').setValue('main');allow.delete('run.start:p1');usePermissionStore().invalidate();await settle();await runPortal().get('.modal-form').trigger('submit');await settle();expect(api.trigger).not.toHaveBeenCalled()})
 it('removes revoked run rows without exposing their native links',async()=>{await runs();allow.delete('run.read:r1');usePermissionStore().invalidate();await settle();expect(w!.find('a.run-row').exists()).toBe(false)})
 it('discards old-team run responses and cancels their transport',async()=>{let finish!:(v:unknown)=>void;api.runs.mockImplementationOnce(()=>new Promise(r=>{finish=r}));await runs();const options=api.runs.mock.calls[0][1];usePermissionStore().setTeam('other');await settle();finish({items:[{...row,id:'old-secret'}],total:1});await settle();expect(options.signal.aborted).toBe(true);expect(w!.html()).not.toContain('old-secret')})
 it('keeps server cards and AI launch under independent decisions',async()=>{allow.delete('opschat.create:new-resource');w=mount(ServerStatus);await settle();expect(api.metrics.mock.calls[0][0].headers['X-Pipewright-Team']).toBe('t');expect(w.text()).toContain('Private server');expect(w.find('button.app-btn--ai').exists()).toBe(false);allow.delete('server.inspect:s1');usePermissionStore().invalidate();await settle();expect(w.text()).not.toContain('Private server')})
@@ -37,7 +38,7 @@ it('discards a diagnosis response after switching employee',async()=>{let finish
 
 it('loads typed run parameters after their independent read decision resolves',async()=>{
  api.parameters.mockResolvedValue([{name:'TARGET',type:'string',required:true,defaultValue:'test'}]);
- await runs();await w!.get('header .btn-run').trigger('click');await settle();await w!.get('#trigger-project').setValue('p1');await settle();
+ await runs();await w!.get('header .btn-run').trigger('click');await settle();await runPortal().get('#trigger-project').setValue('p1');await settle();
  expect(api.parameters).toHaveBeenCalledOnce();expect(api.parameters.mock.calls[0][0]).toBe('p1');expect(api.parameters.mock.calls[0][1].headers['X-Pipewright-Team']).toBe('t');
 });
 
@@ -54,10 +55,10 @@ it('blocks a stale run confirmation after losing run.start', async () => {
  await runs()
  await w!.get('header .btn-run').trigger('click')
  await settle()
- await w!.get('#trigger-project').setValue('p1')
- await w!.get('#trigger-branch').setValue('main')
+ await runPortal().get('#trigger-project').setValue('p1')
+ await runPortal().get('#trigger-branch').setValue('main')
  await settle()
- const confirm = w!.get('.modal-form button[type=submit]').element as HTMLButtonElement
+ const confirm = runPortal().get('.modal-form button[type=submit]').element as HTMLButtonElement
  expect(confirm.disabled).toBe(false)
  allow.delete('run.start:p1')
  usePermissionStore().invalidate()
@@ -72,9 +73,9 @@ it('closes the manual run dialog without submitting when cancelled', async () =>
  await runs()
  await w!.get('header .btn-run').trigger('click')
  await settle()
- await w!.get('.modal-form .modal-footer button[type=button]').trigger('click')
+ await runPortal().get('.modal-form .modal-footer button[type=button]').trigger('click')
  await settle()
- expect(w!.find('.modal-form').exists()).toBe(false)
+ expect(runPortal().find('.modal-form').exists()).toBe(false)
  expect(api.trigger).not.toHaveBeenCalled()
 })
 

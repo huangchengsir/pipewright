@@ -18,7 +18,7 @@ import (
 )
 
 // setupRunServer 构造带 auth + project + run(含 worker pool)的测试 server,返回项目 id。
-func setupRunServer(t *testing.T) (*httptest.Server, *http.Client, string, string, run.Service) {
+func setupRunServer(t *testing.T, opts ...run.PoolOption) (*httptest.Server, *http.Client, string, string, run.Service) {
 	t.Helper()
 	st := testStoreAuth(t)
 	svc := auth.NewService(st.DB, nil)
@@ -28,7 +28,7 @@ func setupRunServer(t *testing.T) (*httptest.Server, *http.Client, string, strin
 	v := vault.New(st.DB, testMasterKey())
 	psvc := project.New(st.DB, v, stubProber{branch: "main"})
 	rsvc := run.New(st.DB)
-	pool := run.NewWorkerPool(rsvc)
+	pool := run.NewWorkerPool(rsvc, opts...)
 	pool.Start()
 	t.Cleanup(func() { pool.Stop(context.Background()) })
 
@@ -202,6 +202,51 @@ func TestSSETerminalSnapshotEndsStream(t *testing.T) {
 	if !strings.Contains(string(body), "event: status") {
 		t.Fatalf("终态 SSE 应至少含一个 status 帧, got %q", body)
 	}
+}
+
+type measuredStubRunner struct {
+	*run.StubRunner
+}
+
+func (s measuredStubRunner) Run(ctx context.Context, r *run.Run, sink run.StepSink) error {
+	defer run.MeasureTiming(ctx, sink, -1, run.TimingCheckout)()
+	return s.StubRunner.Run(ctx, r, sink)
+}
+
+func TestRunTimingSpansMatchOnGetAndSSE(t *testing.T) {
+	srv, client, csrf, projectID, svc := setupRunServer(t, run.WithRunner(measuredStubRunner{run.NewStubRunner()}))
+	r, err := svc.Create(context.Background(), projectID, run.Trigger{Type: run.TriggerManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := waitRunStatus(t, client, srv, csrf, r.ID, run.StatusSuccess)
+	expected, err := json.Marshal(snapshot["timingSpans"])
+	if err != nil || string(expected) == "null" {
+		t.Fatalf("details omitted timing spans: %s, %v", expected, err)
+	}
+
+	resp := doJSON(t, client, http.MethodGet, srv.URL+"/api/runs/"+r.ID+"/events", csrf, "")
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frame := range strings.Split(string(raw), "\n\n") {
+		line, found := strings.CutPrefix(frame, "event: status\ndata: ")
+		if !found {
+			continue
+		}
+		var status map[string]any
+		if err := json.Unmarshal([]byte(line), &status); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(status["timingSpans"])
+		if err != nil || string(got) != string(expected) {
+			t.Fatalf("SSE timing spans = %s, want %s (%v)", got, expected, err)
+		}
+		return
+	}
+	t.Fatal("missing status frame")
 }
 
 // TestRunGetNotFound 验证未知 id → 404。

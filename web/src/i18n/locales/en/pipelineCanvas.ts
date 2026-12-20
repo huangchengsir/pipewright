@@ -107,5 +107,7 @@ export default {
   loading: 'Loading…',
   customBadge: 'Custom',
   savedCustomNode: 'Saved custom node',
+  linkReusableNode: "Link and keep local settings",
+  reusableVersionUnavailable: "Could not load the reusable node version. Try again.",
   currentBadge: 'Current',
 }

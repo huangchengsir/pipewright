@@ -42,6 +42,11 @@ watch(
   },
 )
 
+// A preset applies values from the enclosing manual form without remounting it.
+watch(() => props.modelValue, next => {
+  if (props.defs.some(def => next[def.key] !== values.value[def.key])) values.value = seed()
+})
+
 function commit(): void {
   emit('update:modelValue', { ...values.value })
 }

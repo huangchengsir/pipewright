@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "< 1 s",
+  title: "Durées de l’exécution",
+  total: "Durée totale",
+  queue: "File d’attente",
+  unrecorded: "Non enregistré",
+  inProgress: "Exécution en cours",
+  critical: "Chemin critique",
+  criticalUnavailable: "Les données enregistrées ne suffisent pas à déterminer le chemin critique.",
+  noPhases: "Aucune durée de phase enregistrée. Les durées disponibles des étapes sont affichées.",
+  timeline: "Chronologie de l’exécution",
+  seconds: "{seconds} s",
+  phase: {
+    checkout: "Récupération du code",
+    cacheRestore: "Restauration du cache des dépendances",
+    script: "Exécution du script",
+    build: "Compilation",
+    deploy: "Déploiement",
+  },
+};

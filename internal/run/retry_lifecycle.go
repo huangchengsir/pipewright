@@ -25,7 +25,7 @@ func WithRetryRuntime(runtime RetryRuntime) PoolOption {
 func (s *service) prepareRetryAttempt(ctx context.Context, id string) (context.Context, error) {
 	rr := s.retryRuntime
 	if rr == nil {
-		if IsProductReleaseExecution(ctx) {
+		if IsProductReleaseExecution(ctx) || isCustomNodeTrial(ctx) {
 			return ctx, ErrSourceUnavailable
 		}
 		return ctx, nil
@@ -38,7 +38,7 @@ func (s *service) prepareRetryAttempt(ctx context.Context, id string) (context.C
 	if err != nil {
 		return ctx, err
 	}
-	if IsProductReleaseExecution(ctx) && !captured {
+	if (IsProductReleaseExecution(ctx) || isCustomNodeTrial(ctx)) && !captured {
 		return ctx, ErrSourceUnavailable
 	}
 	prepared, err := rr.Prepare(ctx, id)

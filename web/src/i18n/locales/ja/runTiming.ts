@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "1秒未満",
+  title: "実行時間",
+  total: "合計時間",
+  queue: "キュー待機",
+  unrecorded: "記録なし",
+  inProgress: "実行中",
+  critical: "クリティカルパス",
+  criticalUnavailable: "記録が不十分なためクリティカルパスを判定できません。",
+  noPhases: "フェーズの計測記録はありません。記録済みのステップ時間を表示します。",
+  timeline: "実行時間のタイムライン",
+  seconds: "{seconds} 秒",
+  phase: {
+    checkout: "チェックアウト",
+    cacheRestore: "依存関係キャッシュの復元",
+    script: "スクリプト実行",
+    build: "ビルド",
+    deploy: "デプロイ",
+  },
+};

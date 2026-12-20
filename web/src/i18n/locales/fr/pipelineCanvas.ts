@@ -107,5 +107,7 @@ export default {
   loading: 'Chargement…',
   customBadge: 'Personnalisé',
   savedCustomNode: 'Nœud personnalisé enregistré',
+  linkReusableNode: "Associer et conserver les réglages locaux",
+  reusableVersionUnavailable: "Impossible de charger la version du nœud.",
   currentBadge: 'Actuel',
 }

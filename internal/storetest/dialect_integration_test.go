@@ -11,7 +11,7 @@ import (
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
-const expectedMigrations = 73
+const expectedMigrations = 76
 
 // TestMigrationsApplied 验证两方言都把全部迁移跑完、计数与文件数一致、且重开幂等。
 func TestMigrationsApplied(t *testing.T) {

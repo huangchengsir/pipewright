@@ -371,7 +371,9 @@ func (b *Builder) runKubernetesReleaseJob(ctx context.Context, rep dagrun.StageR
 	if prepared.adopted {
 		record, e = b.kubernetesReleases.VerifyReuse(ctx, prepared.record.ID, prepared.record.PlanID)
 	} else {
+		endDeploy := run.MeasureTiming(ctx, rep, 0, run.TimingDeploy)
 		record, e = b.kubernetesReleases.Run(ctx, prepared.record.ID, b.kubernetesOwner, func(phase, code string) { _ = rep.Log(ctx, streamStdout, "kubernetes "+phase+": "+code) })
+		endDeploy()
 	}
 	if recorder, ok := rep.(interface {
 		recordKubernetesRelease(kubernetes.ReleaseRecord)

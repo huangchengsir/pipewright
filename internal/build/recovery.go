@@ -327,7 +327,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 				return nil
 			case jb.Type == "git_source":
 				if _, enabled := run.SourceFromContext(nodeCtx); enabled {
-					return copyBuilder.resolveRunSource(nodeCtx, r)
+					return copyBuilder.resolveRunSource(nodeCtx, r, recorder)
 				}
 				ws, _, cleanup, e := copyBuilder.cloneJobWorkspace(nodeCtx, r, proj, recorder)
 				_ = ws
@@ -449,6 +449,9 @@ func (r *recoveryReporter) RecordExecution(mode string) {
 		r.mode = mode
 	}
 	run.RecordExecution(r.StageReporter, mode)
+}
+func (r *recoveryReporter) RecordTiming(ctx context.Context, ordinal int, span run.TimingSpan) {
+	run.RecordTiming(ctx, r.StageReporter, ordinal, span)
 }
 func (r *recoveryReporter) recordWorkspace(incomplete bool) {
 	r.workspaceIncomplete = r.workspaceIncomplete || incomplete

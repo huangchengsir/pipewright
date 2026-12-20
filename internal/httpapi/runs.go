@@ -29,22 +29,23 @@ type runSubscriber interface {
 
 // runDetailDTO 是 GET /api/runs/{id} 响应体(冻结)。
 type runDetailDTO struct {
-	AccessEnvironmentID string      `json:"accessEnvironmentId,omitempty"`
-	ExecutionKind       string      `json:"executionKind,omitempty"`
-	LogicalRunID        string      `json:"logicalRunId,omitempty"`
-	SourceRunID         string      `json:"sourceRunId,omitempty"`
-	RetryInitiator      string      `json:"retryInitiator,omitempty"`
-	AttemptNumber       int64       `json:"attemptNumber,omitempty"`
-	ID                  string      `json:"id"`
-	ProjectID           string      `json:"projectId"`
-	ProjectName         string      `json:"projectName"`
-	Status              string      `json:"status"`
-	Trigger             triggerInfo `json:"trigger"`
-	Steps               []stepDTO   `json:"steps"`
-	CreatedAt           string      `json:"createdAt"`
-	StartedAt           *string     `json:"startedAt"`
-	FinishedAt          *string     `json:"finishedAt"`
-	DurationMs          *int64      `json:"durationMs"`
+	AccessEnvironmentID string           `json:"accessEnvironmentId,omitempty"`
+	ExecutionKind       string           `json:"executionKind,omitempty"`
+	LogicalRunID        string           `json:"logicalRunId,omitempty"`
+	SourceRunID         string           `json:"sourceRunId,omitempty"`
+	RetryInitiator      string           `json:"retryInitiator,omitempty"`
+	AttemptNumber       int64            `json:"attemptNumber,omitempty"`
+	ID                  string           `json:"id"`
+	ProjectID           string           `json:"projectId"`
+	ProjectName         string           `json:"projectName"`
+	Status              string           `json:"status"`
+	Trigger             triggerInfo      `json:"trigger"`
+	Steps               []stepDTO        `json:"steps"`
+	TimingSpans         []run.TimingSpan `json:"timingSpans,omitempty"`
+	CreatedAt           string           `json:"createdAt"`
+	StartedAt           *string          `json:"startedAt"`
+	FinishedAt          *string          `json:"finishedAt"`
+	DurationMs          *int64           `json:"durationMs"`
 	// 配置来源(GitOps 配置来源可见性 · Slice 2):本次运行由仓库 `.pipewright.yml`("repo")还是
 	// 库内网页配置("stored")驱动;""=未记录(老运行)。SpecSourceRef/File 在 repo 来源时有值;
 	// SpecSourceFallback 在 stored 来源且「本想用仓库但回退」时记原因(no_file|invalid_yaml|…)。
@@ -105,7 +106,7 @@ func rfc3339Ptr(t *time.Time) *string {
 	if t == nil {
 		return nil
 	}
-	s := t.UTC().Format(time.RFC3339)
+	s := t.UTC().Format(time.RFC3339Nano)
 	return &s
 }
 
@@ -162,6 +163,7 @@ func toRunDetailDTO(r *run.Run, artifacts []run.Artifact, targets []run.DeployTa
 		Status:      r.Status,
 		Trigger:     toTriggerInfo(r.Trigger),
 		Steps:       steps,
+		TimingSpans: r.TimingSpans,
 		CreatedAt:   r.CreatedAt.UTC().Format(time.RFC3339),
 		StartedAt:   rfc3339Ptr(r.StartedAt),
 		FinishedAt:  rfc3339Ptr(r.FinishedAt),
@@ -280,7 +282,7 @@ func makeGetRunHandler(svc run.Service) http.HandlerFunc {
 			return
 		}
 		id := chi.URLParam(r, "id")
-		rn, err := svc.Get(r.Context(), id)
+		rn, err := run.GetWithTimings(r.Context(), svc, id)
 		if err != nil {
 			writeRunError(w, err)
 			return
@@ -366,6 +368,13 @@ func makeRunEventsHandler(svc run.Service, sub runSubscriber) http.HandlerFunc {
 			}
 			return writeSSE(w, flusher, event, data) == nil
 		}
+		sendStatus := func(status string) bool {
+			snapshot, err := run.GetWithTimings(r.Context(), svc, id)
+			if err != nil {
+				return false
+			}
+			return writeSSE(w, flusher, string(run.EventStatus), statusPayload(id, status, snapshot.TimingSpans)) == nil
+		}
 		replaySeq := 0
 		hist, herr := svc.GetLogs(r.Context(), id, 0)
 		if herr != nil {
@@ -377,7 +386,7 @@ func makeRunEventsHandler(svc run.Service, sub runSubscriber) http.HandlerFunc {
 			}
 			replaySeq = hist[i].Seq
 		}
-		if !send(string(run.EventStatus), statusPayload(id, rn.Status)) {
+		if !sendStatus(rn.Status) {
 			return
 		}
 		if run.IsTerminal(rn.Status) {
@@ -396,7 +405,7 @@ func makeRunEventsHandler(svc run.Service, sub runSubscriber) http.HandlerFunc {
 					return
 				}
 				if run.IsTerminal(cur.Status) {
-					if !send(string(run.EventStatus), statusPayload(id, cur.Status)) {
+					if !sendStatus(cur.Status) {
 						return
 					}
 					return
@@ -416,7 +425,7 @@ func makeRunEventsHandler(svc run.Service, sub runSubscriber) http.HandlerFunc {
 				}
 				switch ev.Kind {
 				case run.EventStatus:
-					if !send(string(run.EventStatus), statusPayload(id, ev.Status)) {
+					if !sendStatus(ev.Status) {
 						return
 					}
 					if run.IsTerminal(ev.Status) {
@@ -453,8 +462,12 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) e
 }
 
 // statusPayload 构造 status 事件 JSON(经 json.Marshal,安全转义)。
-func statusPayload(runID, status string) string {
-	b, _ := json.Marshal(map[string]string{"runId": runID, "status": status})
+func statusPayload(runID, status string, timings []run.TimingSpan) string {
+	b, _ := json.Marshal(struct {
+		RunID       string           `json:"runId"`
+		Status      string           `json:"status"`
+		TimingSpans []run.TimingSpan `json:"timingSpans,omitempty"`
+	}{runID, status, timings})
 	return string(b)
 }
 

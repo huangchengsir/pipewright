@@ -18,12 +18,13 @@ import (
 // 手动触发弹窗据此渲染类型化控件并校验;无定义则前端回退自由 KV。执行期仍以 key=value 注入。
 
 type paramDefDTO struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Type     string   `json:"type"`
-	Default  string   `json:"default"`
-	Options  []string `json:"options,omitempty"`
-	Required bool     `json:"required"`
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type"`
+	Default     string   `json:"default"`
+	Options     []string `json:"options,omitempty"`
+	Required    bool     `json:"required"`
+	AllowPreset bool     `json:"allowPreset,omitempty"`
 }
 
 type parametersDTO struct {
@@ -35,7 +36,7 @@ func toParametersDTO(c *run.ParametersConfig) parametersDTO {
 	for _, d := range c.Defs {
 		defs = append(defs, paramDefDTO{
 			Key: d.Key, Label: d.Label, Type: d.Type, Default: d.Default,
-			Options: d.Options, Required: d.Required,
+			Options: d.Options, Required: d.Required, AllowPreset: d.AllowPreset,
 		})
 	}
 	return parametersDTO{Parameters: defs}

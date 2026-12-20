@@ -26,6 +26,7 @@ import {
 import { useI18n } from "vue-i18n";
 import { localizeName } from "../../lib/pipelineLabels";
 import type { RunStep, StepStatus } from "../../api/runs";
+import { stageWallTime } from "./runTiming";
 import type { RetryContext, RetryPlannedNode } from "../../api/runRetry";
 import { retryNodeLabel } from "../../api/runRetry";
 import {useSessionStore} from '../../stores/session'
@@ -238,11 +239,7 @@ function formatDuration(ms: number | null): string {
 }
 
 function stageDuration(stage: RunStage): string {
-  const total = stage.steps.reduce<number>(
-    (sum, s) => sum + (s.durationMs ?? 0),
-    0,
-  );
-  return total > 0 ? formatDuration(total) : "";
+  return formatDuration(stageWallTime(stage.steps));
 }
 
 // Status → visual config

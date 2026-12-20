@@ -21,6 +21,7 @@ import PermissionGate from "../../components/PermissionGate.vue";
 import { usePermission } from "../../composables/usePermission";
 import { useResourcePermissionQueries } from "../../composables/useResourcePermissionQueries";
 import { useIdentityRequestScope } from "../../composables/useAuthorizedRequestScope";
+import ResourceUsageButton from "../../components/ResourceUsageButton.vue";
 import { usePermissionStore } from "../../stores/permissions";
 import { useSessionStore } from "../../stores/session";
 import KubeCredentials from "../../components/kubernetes/KubeCredentials.vue";
@@ -985,6 +986,7 @@ watch(
 
           <!-- Actions -->
           <span class="cred-ops">
+            <ResourceUsageButton kind="credential" :resource-id="cred.id" :name="cred.name" />
             <button
               v-if="
                 (cred.type === 'git_token' || cred.type === 'git_http') &&

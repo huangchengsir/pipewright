@@ -1,13 +1,14 @@
 import {createPinia,setActivePinia} from 'pinia'
 import {useSessionStore} from '../stores/session'
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { flushPromises, mount } from "@vue/test-utils";
+import { DOMWrapper, flushPromises, mount } from "@vue/test-utils";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 import Runs from "./Runs.vue";
+const runPortal = () => new DOMWrapper(document.body)
 const api = vi.hoisted(() => ({ list: vi.fn(), projects: vi.fn(), trigger: vi.fn() }));
 vi.mock("../api/runs", () => ({ listRuns: api.list, triggerManual: api.trigger }));
 vi.mock("../api/projects", () => ({ listProjects: api.projects }));
-vi.mock('../api/parameters', async original => ({ ...(await original<typeof import('../api/parameters')>()), getParameters: vi.fn().mockResolvedValue([]) }))
+vi.mock('../api/parameters', async original => ({ ...(await original<typeof import('../api/parameters')>()), getParameters: vi.fn().mockResolvedValue([]), getParameterPresets: async () => ({items:[], allowedKeys:[]}) }))
 const row = (id: string) => ({
   id,
   projectId: "p1",
@@ -36,7 +37,7 @@ async function setup(path: string) {
   });
   await router.push(path);
   await router.isReady();
-  const w = mount(RouterView, { global: { plugins: [router], stubs: { Teleport: true } } });
+  const w = mount(RouterView, { global: { plugins: [router] } });
   await flushPromises();
   return { w, router };
 }
@@ -132,9 +133,9 @@ describe("server-backed run list context", () => {
     api.trigger.mockResolvedValueOnce({ id: 'manual-created' })
     const { w, router } = await setup(back)
     await w.find('.btn-run').trigger('click'); await flushPromises()
-    await w.find('#trigger-project').setValue('p1'); await flushPromises()
-    await w.find('#trigger-branch').setValue('main')
-    await w.find('.modal-form').trigger('submit'); await flushPromises()
+    await runPortal().find('#trigger-project').setValue('p1'); await flushPromises()
+    await runPortal().find('#trigger-branch').setValue('main')
+    await runPortal().find('.modal-form').trigger('submit'); await flushPromises()
     expect(router.currentRoute.value.params.id).toBe('manual-created'); expect(router.currentRoute.value.query.returnTo).toBe(back)
     expect(api.trigger).toHaveBeenCalledWith('p1', { branch: 'main' },expect.objectContaining({signal:expect.any(AbortSignal),throwOnUnauthorized:true})); w.unmount()
   })

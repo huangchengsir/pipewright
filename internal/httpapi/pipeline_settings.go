@@ -14,12 +14,13 @@ import (
 // ---- 构建/部署配置 DTO(冻结契约;camelCase;secret 项绝无明文,仅 credentialId + maskedValue) ----
 
 type buildVarDTO struct {
-	ID           string `json:"id"`
-	Key          string `json:"key"`
-	Secret       bool   `json:"secret"`
-	Value        string `json:"value,omitempty"`
-	CredentialID string `json:"credentialId,omitempty"`
-	MaskedValue  string `json:"maskedValue,omitempty"`
+	ID            string `json:"id"`
+	Key           string `json:"key"`
+	Secret        bool   `json:"secret"`
+	Value         string `json:"value,omitempty"`
+	CredentialID  string `json:"credentialId,omitempty"`
+	MaskedValue   string `json:"maskedValue,omitempty"`
+	SourceGroupID string `json:"sourceGroupId,omitempty"`
 }
 
 type cacheDTO struct {
@@ -79,7 +80,7 @@ type settingsDTO struct {
 func toBuildVarDTOs(in []pipeline.BuildVar) []buildVarDTO {
 	out := make([]buildVarDTO, 0, len(in))
 	for _, v := range in {
-		dto := buildVarDTO{ID: v.ID, Key: v.Key, Secret: v.Secret}
+		dto := buildVarDTO{ID: v.ID, Key: v.Key, Secret: v.Secret, SourceGroupID: v.SourceGroupID}
 		if v.Secret {
 			dto.CredentialID = v.CredentialID
 			dto.MaskedValue = v.MaskedValue
@@ -167,6 +168,8 @@ func writeSettingsError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "credential_not_found", "引用的保险库凭据不存在")
 	case errors.Is(err, pipeline.ErrInvalidBuild):
 		writeError(w, http.StatusUnprocessableEntity, "invalid_build", "构建模型必须为 dockerfile/toolchain,产物类型必须为 image/jar/dist")
+	case errors.Is(err, pipeline.ErrVariableGroupCopyChanged):
+		writeError(w, http.StatusUnprocessableEntity, "variable_group_changed", "the copied variable group changed or was removed")
 	case errors.Is(err, pipeline.ErrInvalidVar):
 		writeError(w, http.StatusUnprocessableEntity, "invalid_var", "变量键不能为空且同作用域内不可重复,secret 项须指定保险库凭据")
 	case errors.Is(err, pipeline.ErrInvalidEnvironment):
@@ -301,11 +304,12 @@ func makeSavePipelineSettingsHandler(svc pipeline.SettingsService) http.HandlerF
 
 // reqVar 是请求里的一条变量(secret 项只传 credentialId;明文 value 仅 secret=false 时有意义)。
 type reqVar struct {
-	ID           string `json:"id"`
-	Key          string `json:"key"`
-	Secret       bool   `json:"secret"`
-	Value        string `json:"value"`
-	CredentialID string `json:"credentialId"`
+	ID            string `json:"id"`
+	Key           string `json:"key"`
+	Secret        bool   `json:"secret"`
+	Value         string `json:"value"`
+	CredentialID  string `json:"credentialId"`
+	SourceGroupID string `json:"sourceGroupId"`
 }
 
 // toDomainVars 把请求变量转领域变量(secret 项的明文 value 在领域层会被丢弃,不入库)。
@@ -313,11 +317,12 @@ func toDomainVars(in []reqVar) []pipeline.BuildVar {
 	out := make([]pipeline.BuildVar, 0, len(in))
 	for _, v := range in {
 		out = append(out, pipeline.BuildVar{
-			ID:           v.ID,
-			Key:          v.Key,
-			Secret:       v.Secret,
-			Value:        v.Value,
-			CredentialID: v.CredentialID,
+			ID:            v.ID,
+			Key:           v.Key,
+			Secret:        v.Secret,
+			Value:         v.Value,
+			CredentialID:  v.CredentialID,
+			SourceGroupID: v.SourceGroupID,
 		})
 	}
 	return out

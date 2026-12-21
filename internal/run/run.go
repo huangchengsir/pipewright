@@ -178,6 +178,7 @@ type Run struct {
 	ResolvedCommitSHA      string
 	ResolvedCommitConflict bool
 	Steps                  []Step
+	TimingSpans            []TimingSpan
 	CreatedAt              time.Time
 	StartedAt              *time.Time
 	FinishedAt             *time.Time

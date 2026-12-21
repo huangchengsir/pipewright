@@ -11,7 +11,7 @@ import {listCredentials} from '../api/credentials'
 import Library from './Library.vue'
 const routePush = vi.hoisted(() => vi.fn())
 vi.mock('vue-router',()=>({useRoute:()=>({query:{}}),useRouter:()=>({push:routePush})}))
-vi.mock('naive-ui',()=>({useMessage:()=>({success:vi.fn(),error:vi.fn()})}))
+vi.mock('naive-ui', async (original) => ({ ...(await original<typeof import('naive-ui')>()), useMessage: () => ({success:vi.fn(),error:vi.fn()}) }))
 vi.mock('../api/access',()=>({access:{decisions:vi.fn()}}))
 vi.mock('../api/templates',()=>({listTemplates:vi.fn(),deleteTemplate:vi.fn()}))
 vi.mock('../api/variableGroups',()=>({listVariableGroups:vi.fn(),createVariableGroup:vi.fn(),updateVariableGroup:vi.fn(),deleteVariableGroup:vi.fn()}))

@@ -17,7 +17,7 @@ import (
 type sourceResolveKey struct{}
 
 // resolveRunSource confirms a checkout before publishing the immutable run source.
-func (b *Builder) resolveRunSource(ctx context.Context, r *run.Run) error {
+func (b *Builder) resolveRunSource(ctx context.Context, r *run.Run, recorder any) error {
 	proj, _, err := b.resolve(ctx, r)
 	if err != nil {
 		return err
@@ -34,7 +34,9 @@ func (b *Builder) resolveRunSource(ctx context.Context, r *run.Run) error {
 	copyRun := *r
 	copyRun.Trigger.Branch = ref
 	resolving := context.WithValue(ctx, sourceResolveKey{}, true)
+	endCheckout := run.MeasureTiming(ctx, recorder, 0, run.TimingCheckout)
 	resolved, err := b.cloneWithGitAuth(resolving, proj, &copyRun, ws)
+	endCheckout()
 	if err != nil {
 		return err
 	}

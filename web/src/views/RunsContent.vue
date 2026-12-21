@@ -23,6 +23,7 @@ import {
 } from "../api/runs";
 import RunParamsEditor from "../components/RunParamsEditor.vue";
 import TypedRunParams from "../components/TypedRunParams.vue";
+import RunParameterPresets from "../components/RunParameterPresets.vue";
 import {
   getParameters,
   validateParamValues,
@@ -30,10 +31,12 @@ import {
 } from "../api/parameters";
 import { listProjects, type Project } from "../api/projects";
 import { HttpError } from "../api/http";
+import RunCleanupDialog from "../components/RunCleanupDialog.vue";
 
 const { t } = useI18n();
 const permissions=usePermissionStore();
-const listIdentity=JSON.stringify([useSessionStore().user,permissions.activeTeam]);
+const session = useSessionStore();
+const listIdentity=JSON.stringify([session.user,permissions.activeTeam]);
 const positionKey=(path:string)=>JSON.stringify([listIdentity,path]);
 const can=(action:string,id:string,create=false)=>permissions.allowed(permissions.activeTeam,{action,resourceId:id,...(create?{create:true}:{})});
 
@@ -553,6 +556,8 @@ watch(
         <h1 class="page-title">{{ t("runs.title") }}</h1>
         <p class="page-sub">{{ t("runs.subtitle") }}</p>
       </div>
+      <div class="run-header-actions">
+      <RunCleanupDialog v-if="session.user && (!session.user.multiTenant || session.user.instanceAdmin)" @cleaned="loadRuns" />
       <button
         v-if="triggerProjects.length"
         class="btn-run"
@@ -570,6 +575,7 @@ watch(
         </svg>
         {{ t("runs.manualTrigger") }}
       </button>
+      </div>
     </header>
 
     <!-- ─── Error banner ────────────────────────────────────────────────── -->
@@ -1077,6 +1083,13 @@ watch(
                   : t("runs.fieldParamsHintFree")
               }}</span>
             </label>
+            <RunParameterPresets
+              v-if="triggerForm.projectId && canTrigger"
+              :key="`preset-${triggerForm.projectId}`"
+              :project-id="triggerForm.projectId"
+              :disabled="triggerSubmitting"
+              v-model="triggerParams"
+            />
             <TypedRunParams
               v-if="triggerDefs.length"
               :key="`typed-${triggerForm.projectId}`"
@@ -1131,6 +1144,7 @@ watch(
 </template>
 
 <style scoped>
+.run-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 /* ─── root ───────────────────────────────────────────────────────────────── */
 .runs-root {
   display: flex;

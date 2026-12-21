@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "<1 s",
+  title: "Tiempos de ejecución",
+  total: "Tiempo total",
+  queue: "Cola",
+  unrecorded: "Sin registro",
+  inProgress: "Ejecución en curso",
+  critical: "Ruta crítica",
+  criticalUnavailable: "Los datos registrados no permiten determinar la ruta crítica.",
+  noPhases: "No hay tiempos de fases. Se muestran los tiempos registrados de los pasos.",
+  timeline: "Cronología de ejecución",
+  seconds: "{seconds} s",
+  phase: {
+    checkout: "Obtener código",
+    cacheRestore: "Restaurar caché de dependencias",
+    script: "Ejecutar script",
+    build: "Compilar",
+    deploy: "Desplegar",
+  },
+};

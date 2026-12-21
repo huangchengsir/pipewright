@@ -33,6 +33,7 @@ export interface PipelineJob {
    * runs independent jobs concurrently (each in its own isolated workspace).
    */
   needs?: string[]
+  reusableNode?: {nodeId: string; version: number}
 }
 
 /** Conditional execution rule (Epic 8 · 8-5). Empty = always run. */

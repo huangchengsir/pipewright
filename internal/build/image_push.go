@@ -292,6 +292,9 @@ type imageStageReporter struct {
 }
 
 func (r *imageStageReporter) RecordExecution(mode string) { run.RecordExecution(r.StageReporter, mode) }
+func (r *imageStageReporter) RecordTiming(ctx context.Context, ordinal int, span run.TimingSpan) {
+	run.RecordTiming(ctx, r.StageReporter, ordinal, span)
+}
 func (r *imageStageReporter) JobReporter(id string) dagrun.StageReporter {
 	var jb pipeline.Job
 	for _, j := range r.stage.Jobs {

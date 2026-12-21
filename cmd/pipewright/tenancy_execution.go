@@ -9,6 +9,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/httpapi"
 	"github.com/huangchengsir/pipewright/internal/kubernetes"
+	"github.com/huangchengsir/pipewright/internal/library"
 	"github.com/huangchengsir/pipewright/internal/notify"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/pipelineyaml"
@@ -65,6 +66,10 @@ func (c *runAccessCompiler) Prepare(ctx context.Context, projectID string, trigg
 }
 
 func (c *runAccessCompiler) prepare(ctx context.Context, projectID string, trigger run.Trigger, storedOnly bool) (*run.PreparedExecution, error) {
+	return c.prepareCandidate(ctx, projectID, trigger, storedOnly, nil)
+}
+
+func (c *runAccessCompiler) prepareCandidate(ctx context.Context, projectID string, trigger run.Trigger, storedOnly bool, trial *reusableTrialCandidate) (*run.PreparedExecution, error) {
 	if c.db == nil || c.projects == nil || c.pipelines == nil || c.settings == nil || c.source == nil || c.recovery == nil {
 		return nil, tenancy.ErrForbidden
 	}
@@ -104,6 +109,9 @@ func (c *runAccessCompiler) prepare(ctx context.Context, projectID string, trigg
 	})
 	if err != nil {
 		return nil, err
+	}
+	if trial != nil && trial.revision != revision {
+		return nil, configstate.ErrConflict
 	}
 	if strings.TrimSpace(trigger.Branch) == "" {
 		trigger.Branch = proj.DefaultBranch
@@ -188,6 +196,10 @@ func (c *runAccessCompiler) prepare(ctx context.Context, projectID string, trigg
 			}
 		}
 	}
+	if trial != nil {
+		cfg = &pipeline.Config{Spec: trial.spec}
+		configSource.HistoryVersionID = ""
+	}
 	projectMap, err := snapshotMap(proj)
 	if err != nil {
 		return nil, err
@@ -197,16 +209,46 @@ func (c *runAccessCompiler) prepare(ctx context.Context, projectID string, trigg
 		return nil, err
 	}
 	snapshot := runretry.Snapshot{SchemaVersion: runretry.SchemaVersion, ScriptEntrypointMode: runretry.ScriptEntrypointClearV1, ProjectID: projectID, Project: projectMap, Settings: settingsMap, Spec: cfg.Spec, CommitSHA: source.CommitSHA, RequestedRef: trigger.Branch, Source: configSource, RunnerRefs: map[string]string{}, Trigger: runretry.Trigger{Type: trigger.Type, Branch: trigger.Branch, Commit: trigger.Commit, Actor: trigger.Actor, Environment: trigger.ResolvedEnvironment, TargetServerIDs: trigger.ResolvedTargetServerIDs, Params: trigger.Params, ChainSourceRunID: trigger.ChainSourceRunID, ChainDepth: trigger.ChainDepth}}
+	if trial != nil {
+		snapshot.RunnerRefs["custom-node-trial/node"] = trial.nodeID
+		snapshot.RunnerRefs["custom-node-trial/version"] = strconv.FormatInt(trial.version, 10)
+		snapshot.RunnerRefs["custom-node-trial/jobs"] = trial.jobIDsJSON
+		for _, name := range []string{configstate.EpochPolicy, configstate.EpochSecrets, configstate.EpochExecutor} {
+			epoch, err := configstate.ReadEpoch(preparation, configstate.Queryer(preparation, c.db), name)
+			if err != nil {
+				return nil, err
+			}
+			snapshot.RunnerRefs["product-epoch/"+name] = strconv.FormatInt(epoch, 10)
+		}
+	}
 	if c.runners != nil {
 		remote, e := c.runners.Get(preparation, projectID)
 		if e != nil {
 			return nil, e
 		}
 		snapshot.RunnerRefs["serverId"] = remote.RunnerServerID
+		if trial != nil && remote.RunnerServerID != "" {
+			return nil, library.ErrUnsafeTrialGraph
+		}
 	}
 	permissions, err := c.planPermissions(preparation, proj, settings, &snapshot, trigger)
 	if err != nil {
 		return nil, err
+	}
+	if trial != nil {
+		env, err := tenancy.ReusableTrialEnvironment(preparation, c.db, projectID, trigger.ResolvedEnvironment)
+		if err != nil {
+			return nil, err
+		}
+		if env != "" {
+			if len(permissions) > 253 {
+				return nil, tenancy.ErrInvalidInput
+			}
+			permissions = append(permissions,
+				tenancy.ExecutionPermission{Action: "environment.read", ResourceID: env, EnvironmentID: env},
+				tenancy.ExecutionPermission{Action: "custom_node.read", ResourceID: trial.nodeID},
+			)
+		}
 	}
 	if err = build.FreezeKubernetesPolicy(preparation, c.kubernetes, &snapshot); err != nil {
 		return nil, err
@@ -255,6 +297,11 @@ func (c *runAccessCompiler) VerifyPrepared(ctx context.Context, runID string) er
 	snapshot, err := c.recovery.FrozenSnapshotForRelease(ctx, runID)
 	if err != nil {
 		return err
+	}
+	if snapshot.RunnerRefs["custom-node-trial/node"] != "" {
+		if _, err := tenancy.ReusableTrialEnvironment(ctx, c.db, snapshot.ProjectID, snapshot.Trigger.Environment); err != nil {
+			return err
+		}
 	}
 	// IDs alone do not freeze an execution target: host/user/credential changes
 	// after approval must never redirect an already-approved command.

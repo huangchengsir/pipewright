@@ -37,6 +37,7 @@ type nodeRetryBindings struct {
 	real                 bool
 	imageVerifier        func(context.Context, runretry.ImageRef) error
 	releaseImage         func(context.Context, runretry.ImageRef) error
+	removeUnsharedImage  func(context.Context, runretry.ImageRef) (bool, error)
 	targetVerifier       runretry.TargetVerifier
 	resourceVerifier     runretry.ResourceVerifier
 }

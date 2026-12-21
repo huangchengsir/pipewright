@@ -4,6 +4,7 @@ export default {
   addStageAria: 'Añadir nueva etapa',
   addStage: '+ Añadir etapa',
   viewYaml: 'Ver código YAML',
+  saveBeforeCopyYaml: 'Guarda el lienzo para copiar su YAML.',
   pickerTitleChange: 'Cambiar tipo de tarea',
   pickerTitleAdd: 'Añadir tarea',
   stageBuild: 'Compilación',
@@ -106,5 +107,7 @@ export default {
   loading: 'Cargando…',
   customBadge: 'Personalizado',
   savedCustomNode: 'Nodo personalizado guardado',
+  linkReusableNode: "Vincular y conservar la configuración local",
+  reusableVersionUnavailable: "No se pudo cargar la versión del nodo reutilizable.",
   currentBadge: 'Actual',
 }

@@ -578,6 +578,31 @@
   max-height: 280px;
 }
 
+.yaml-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: var(--color-dim);
+  font-size: 0.78rem;
+}
+
+.yaml-copy {
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-inset);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.yaml-copy:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .yaml-code {
   font-family: var(--font-mono);
   font-size: 0.78rem;

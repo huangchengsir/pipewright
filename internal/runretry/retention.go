@@ -105,7 +105,7 @@ func (s *Service) PruneOrphans(ctx context.Context, now time.Time, release func(
 				if item.state == "gc_failed" || item.state == "gc_claimed" {
 					return nil
 				}
-				if item.state == "gc_done" {
+				if item.state == "gc_done" || item.state == "gc_preserved" {
 					continue
 				}
 				if item.state != "retained_image" || s.open(cipher, "retained-image", c.root, item.key, &item.image) != nil {
@@ -166,7 +166,7 @@ func (s *Service) PruneOrphans(ctx context.Context, now time.Time, release func(
 				return err
 			}
 			var unresolved int
-			if err = q.QueryRowContext(tx, "SELECT COUNT(*) FROM run_retry_effects WHERE root_id=? AND effect_key LIKE 'image_gc:%' AND state<>'gc_done'", c.root).Scan(&unresolved); err != nil || unresolved > 0 {
+			if err = q.QueryRowContext(tx, "SELECT COUNT(*) FROM run_retry_effects WHERE root_id=? AND effect_key LIKE 'image_gc:%' AND state NOT IN ('gc_done','gc_preserved')", c.root).Scan(&unresolved); err != nil || unresolved > 0 {
 				return err
 			}
 			for _, table := range []string{"run_retry_reader_exits", "run_retry_nodes", "run_retry_dispatch"} {

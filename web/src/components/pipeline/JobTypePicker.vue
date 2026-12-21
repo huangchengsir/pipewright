@@ -11,7 +11,7 @@
 import { ref, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { groupedJobTypes } from './jobConfigSchema'
-import { listCustomNodes, type CustomNode } from '../../api/customNodes'
+import { getCustomNodeVersion, listCustomNodes, type CustomNode } from '../../api/customNodes'
 import JobTypeIcon from './JobTypeIcon.vue'
 import PermissionGate from '../PermissionGate.vue'
 import { usePermissionStore } from '../../stores/permissions'
@@ -29,6 +29,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'select', type: string): void
   (e: 'select-custom', node: CustomNode): void
+  (e: 'link-custom', node: CustomNode): void
   (e: 'close'): void
 }>()
 
@@ -41,12 +42,16 @@ let focusedBeforeOpen: HTMLElement | null = null
 // 复用库 Tier 2:挑选时加载已保存的自定义节点(选中即插入预填好 config 的 Job)。
 const customNodes = ref<CustomNode[]>([])
 const customLoading = ref(false)
+const pickingCustom = ref(false)
+const customReadError = ref(false)
 const permissions = usePermissionStore()
 let customSequence = 0
 function clearCustomNodes(): void {
   customSequence++
   customNodes.value = []
   customLoading.value = false
+  pickingCustom.value = false
+  customReadError.value = false
 }
 const customScope = useIdentityRequestScope(clearCustomNodes)
 function canReadCustom(node: CustomNode): boolean {
@@ -72,9 +77,26 @@ function choose(type: string): void {
   emit('select', type)
 }
 
-function chooseCustom(node: CustomNode): void {
-  if (!props.open || !canReadCustom(node) || !customNodes.value.includes(node)) return
-  emit('select-custom', node)
+async function chooseCustom(node: CustomNode, link = false): Promise<void> {
+  if (!props.open || !canReadCustom(node) || !customNodes.value.includes(node) || pickingCustom.value) return
+  if (!node.latestVersion) {
+    if (!link) emit('select-custom', node)
+    return
+  }
+  const sequence = customSequence
+  pickingCustom.value = true
+  customReadError.value = false
+  try {
+    const version = await customScope.run(() => getCustomNodeVersion(node.id, node.latestVersion!, customScope.requestOptions))
+    if (!props.open || sequence !== customSequence || !canReadCustom(node)) return
+    const published = { ...node, config: version.config ?? {}, summary: version.summary, nodeType: version.nodeType }
+    if (link) emit('link-custom', published)
+    else emit('select-custom', published)
+  } catch {
+    if (sequence === customSequence) customReadError.value = true
+  } finally {
+    if (sequence === customSequence) pickingCustom.value = false
+  }
 }
 
 function onKeydown(e: KeyboardEvent): void {
@@ -133,21 +155,23 @@ watch(
             <section v-if="customLoading || customNodes.length" class="jtp-group">
               <h3 class="jtp-group-label">{{ t('pipelineCanvas.myCustomNodes') }}</h3>
               <p v-if="customLoading" class="jtp-custom-hint">{{ t('pipelineCanvas.loading') }}</p>
-              <div v-else class="jtp-grid">
-                <PermissionGate v-for="node in customNodes" :key="node.id" :query="{ action: 'custom_node.read', resourceId: node.id }"><button
+              <p v-if="customReadError" class="jtp-custom-hint" role="alert">{{ t('pipelineCanvas.reusableVersionUnavailable') }}</p>
+              <div v-if="!customLoading" class="jtp-grid">
+                <PermissionGate v-for="node in customNodes" :key="node.id" :query="{ action: 'custom_node.read', resourceId: node.id }"><div class="jtp-reusable-choice"><button
                   class="type-card type-card--custom"
+                  :disabled="pickingCustom"
                   @click="chooseCustom(node)"
                 >
                   <JobTypeIcon :type="node.nodeType" :size="38" />
                   <span class="type-card-body">
                     <span class="type-card-name">
                       {{ node.name }}
-                      <span class="type-card-badge type-card-badge--custom">{{ t('pipelineCanvas.customBadge') }}</span>
+                      <span class="type-card-badge type-card-badge--custom">{{ node.latestVersion ? `v${node.latestVersion}` : t('pipelineCanvas.customBadge') }}</span>
                     </span>
                     <span class="type-card-desc">{{ node.description || node.summary || t('pipelineCanvas.savedCustomNode') }}</span>
                     <code class="type-card-token">{{ node.nodeType }}</code>
                   </span>
-                </button></PermissionGate>
+                </button><button v-if="current === node.nodeType && node.latestVersion" class="jtp-reusable-link" type="button" :disabled="pickingCustom" @click="chooseCustom(node, true)">{{ t('pipelineCanvas.linkReusableNode') }}</button></div></PermissionGate>
               </div>
             </section>
 
@@ -302,6 +326,17 @@ watch(
 .type-card--custom {
   border-left: 3px solid var(--color-primary);
 }
+.jtp-reusable-choice { display: grid; align-content: start; gap: 2px; }
+.jtp-reusable-link {
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  text-align: start;
+  cursor: pointer;
+}
+.jtp-reusable-link:focus-visible { outline: 2px solid var(--color-primary); }
+@media (pointer: coarse) { .jtp-reusable-link { min-block-size: 44px; } }
 
 .type-card-badge--custom {
   background: var(--color-accent, var(--color-primary));

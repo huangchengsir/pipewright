@@ -255,7 +255,11 @@ async function copy(text: string): Promise<void> {
 function terminal(id: string): void {
   if (!canTerminal(id)) return
   window.open(
-    router.resolve({ name: 'server-terminal', params: { id } }).href,
+    router.resolve({
+      name: 'server-terminal',
+      params: { id },
+      query: authSession.user?.multiTenant ? { team: permissions.activeTeam } : undefined,
+    }).href,
     '_blank',
     'noopener',
   )

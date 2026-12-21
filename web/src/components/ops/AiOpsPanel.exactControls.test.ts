@@ -182,7 +182,11 @@ describe('assistant panel and per-call exact DOM controls', () => {
     const button = terminal()
     expect(button.exists()).toBe(true)
     await button.trigger('click')
-    expect(resolveTerminal).toHaveBeenCalledExactlyOnceWith({ name: 'server-terminal', params: { id: 'server-a' } })
+    expect(resolveTerminal).toHaveBeenCalledExactlyOnceWith({
+      name: 'server-terminal',
+      params: { id: 'server-a' },
+      query: { team: 'team-a' },
+    })
     expect(spy).toHaveBeenCalledExactlyOnceWith('/terminal', '_blank', 'noopener')
     usePermissionStore().reject('team-a',{ action: 'credential.use', resourceId: 'credential-a' })
     button.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))

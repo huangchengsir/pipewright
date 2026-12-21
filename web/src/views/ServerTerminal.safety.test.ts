@@ -3,6 +3,8 @@ import { defineComponent, h, reactive } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import ServerTerminal from './ServerTerminal.vue'
 import { setLocale } from '../i18n'
+import { createPinia, setActivePinia } from 'pinia'
+import { useSessionStore } from '../stores/session'
 import { resetOpsAuth } from '../utils/opsAuth'
 import { completeCommand, previewTerminal } from '../api/aiOps'
 import type { TerminalHandlers } from '../api/servers'
@@ -157,6 +159,8 @@ function cancel() {
   return document.querySelector<HTMLButtonElement>('[data-cancel]')!
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
+  useSessionStore().setUser({ username: 'admin', multiTenant: false })
   setLocale('en')
   vi.clearAllMocks()
   m.connections = []

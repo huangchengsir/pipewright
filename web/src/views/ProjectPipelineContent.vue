@@ -378,6 +378,7 @@ function mapSaveError(err: HttpError): string {
     case 'invalid_job':          return t('projectPipeline.errInvalidJob')
     case 'duplicate_id':         return t('projectPipeline.errDuplicateId')
     case 'invalid_build':        return t('projectPipeline.errInvalidBuild')
+    case 'variable_group_changed': return t('resourceUsage.importChanged')
     case 'invalid_var':          return t('projectPipeline.errInvalidVar')
     case 'invalid_environment':  return t('projectPipeline.errInvalidEnvironment')
     case 'credential_not_found': return t('projectPipeline.errCredentialNotFound')
@@ -402,6 +403,7 @@ function buildSettingsPayload(): SaveSettingsInput | null {
         secret: v.secret,
         value: v.secret ? undefined : v.value,
         credentialId: v.secret ? v.credentialId : undefined,
+        sourceGroupId: v.sourceGroupId,
       })),
       cache: b.cache,
     },
@@ -415,6 +417,7 @@ function buildSettingsPayload(): SaveSettingsInput | null {
         secret: v.secret,
         value: v.secret ? undefined : v.value,
         credentialId: v.secret ? v.credentialId : undefined,
+        sourceGroupId: v.sourceGroupId,
       })),
       imageRegistry: {
         type: e.imageRegistry.type,
@@ -1032,6 +1035,7 @@ revisionCoordinator.synchronizeInitial(() => !initialTouched.value && !stagesDir
             :project="project ?? undefined"
             :environment-auto-push-possible="environmentAutoPushPossible"
             :stages="editStages"
+            :stages-dirty="stagesDirty"
             :yaml="historyDraft?.yaml ?? pipeline.yaml"
             :credentials="credentials"
             :servers="servers"

@@ -25,6 +25,9 @@ func TestRunTeamQueriesFilterCountDetailsAndChildEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range []*Run{allowed, hidden} {
+		sink := &dbStepSink{svc: svc.(*service), runID: row.ID}
+		sink.RecordTiming(ctx, -1, TimingSpan{Kind: TimingCheckout, StartedMs: 1741011112223, FinishedMs: 1741011112323})
+		sink.flushTimings()
 		if _, err = svc.Cancel(ctx, row.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +98,12 @@ func TestRunTeamQueriesFilterCountDetailsAndChildEvidence(t *testing.T) {
 	}
 	if _, err = svc.Get(userctx, hidden.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatal("hidden run", err)
+	}
+	if got, e := GetWithTimings(userctx, svc, allowed.ID); e != nil || len(got.TimingSpans) != 1 {
+		t.Fatal("authorized timings", got, e)
+	}
+	if got, e := GetWithTimings(userctx, svc, hidden.ID); !errors.Is(e, ErrNotFound) || got != nil {
+		t.Fatal("out-of-scope timings", got, e)
 	}
 	logs, err := svc.GetLogs(userctx, allowed.ID, 0)
 	if err != nil || len(logs) != 1 {

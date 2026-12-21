@@ -31,6 +31,7 @@ export interface BuildVar {
   credentialId?: string
   /** Server-computed mask for secret vars, e.g. "••••_zzz" — never plaintext. */
   maskedValue?: string
+  sourceGroupId?: string
 }
 
 export interface Toolchain {
@@ -82,6 +83,7 @@ export interface SaveBuildVar {
   secret: boolean
   value?: string
   credentialId?: string
+  sourceGroupId?: string
 }
 
 export interface SaveImageRegistry {

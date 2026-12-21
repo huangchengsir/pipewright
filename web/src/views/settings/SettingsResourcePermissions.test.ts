@@ -931,8 +931,9 @@ describe("vault plaintext rendered controls", () => {
     const readOnly = rows.find(row => row.text().includes(sibling.name))!;
     expect(selected.exists()).toBe(true);
     expect(readOnly.exists()).toBe(true);
-    expect(readOnly.find(".cred-ops button").exists()).toBe(false);
-    await selected.get(".cred-ops button").trigger("click");
+    expect(readOnly.find(".cred-ops .op-btn").exists()).toBe(false);
+    expect(readOnly.findAll('.cred-ops button').map(button => button.text())).toEqual(['使用情况']);
+    await selected.get(".cred-ops .op-btn").trigger("click");
     await settle();
     expect(wrapper.get("#cred-name").attributes("disabled")).toBeDefined();
     return wrapper;
@@ -983,7 +984,8 @@ describe("vault actual save and delete confirmation buttons", () => {
     m.list.mockResolvedValue([cred, sibling]);
     const wrapper = await render(SettingsVault);
     const readOnly = wrapper.findAll(".cred-row").find(row => row.text().includes(sibling.name))!;
-    expect(readOnly.find(".cred-ops button").exists()).toBe(false);
+    expect(readOnly.find(".cred-ops .op-btn").exists()).toBe(false);
+    expect(readOnly.findAll('.cred-ops button').map(button => button.text())).toEqual(['使用情况']);
     const row = wrapper.findAll(".cred-row").find(candidate => candidate.text().includes(cred.name))!;
     await row.get(action === "delete" ? ".op-btn--danger" : 'button[aria-label^="编辑凭据"]').trigger("click");
     await settle();

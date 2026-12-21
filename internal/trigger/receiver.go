@@ -140,8 +140,6 @@ func (rc *Receiver) Handle(ctx context.Context, d Delivery) (*Result, error) {
 		return nil, ErrUnauthorized
 	}
 
-	// 解析事件 → 是否订阅。
-	subscribed := eventSubscribed(d.Event, cfg.Events)
 	parsed := parsePayload(d.RawBody)
 
 	// 去重键:优先 X-Gitee-Delivery;缺失时回退 event+branch+commit 派生键。
@@ -150,10 +148,14 @@ func (rc *Receiver) Handle(ctx context.Context, d Delivery) (*Result, error) {
 		deliveryKey = derivedKey(d.Event, parsed.Branch, parsed.Commit)
 	}
 
+	return rc.dispatch(ctx, cfg, d.Event, parsed, deliveryKey, "gitee", eventSubscribed(d.Event, cfg.Events))
+}
+
+func (rc *Receiver) dispatch(ctx context.Context, cfg *Config, event string, parsed parsedPayload, deliveryKey, provider string, subscribed bool) (*Result, error) {
 	// 统一去重:所有路径(未订阅 / 未匹配 record|ignore / 命中)都先抢占同一 dedup claim,
 	// 同一 delivery 幂等(UNIQUE 约束并发安全)。这避免「未匹配/record 投递改 delivery_id
 	// 即无限灌库」——同 delivery 只入一行,重复投递一律 duplicate,不再无界增长。
-	recID, dup, err := rc.claim(ctx, cfg.ProjectID, deliveryKey, d.Event, parsed.Branch, parsed.Commit)
+	recID, dup, err := rc.claim(ctx, cfg.ProjectID, deliveryKey, event, parsed.Branch, parsed.Commit)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +198,7 @@ func (rc *Receiver) Handle(ctx context.Context, d Delivery) (*Result, error) {
 	runID, err := rc.runner.CreateWebhookRun(runCtx, cfg.ProjectID, RunRequest{
 		Branch:                  parsed.Branch,
 		Commit:                  parsed.Commit,
-		Actor:                   "gitee",
+		Actor:                   provider,
 		ResolvedEnvironment:     mapping.Environment,
 		ResolvedTargetServerIDs: mapping.TargetServerIDs,
 	})

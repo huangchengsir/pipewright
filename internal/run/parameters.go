@@ -51,12 +51,13 @@ var (
 // ParamDef 是一条参数定义。Default/Options 均为字符串(执行期注入字符串环境变量);
 // boolean 的合法值为 "true"/"false",number 为可解析数值。
 type ParamDef struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Type     string   `json:"type"`
-	Default  string   `json:"default"`
-	Options  []string `json:"options,omitempty"`
-	Required bool     `json:"required"`
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type"`
+	Default     string   `json:"default"`
+	Options     []string `json:"options,omitempty"`
+	Required    bool     `json:"required"`
+	AllowPreset bool     `json:"allowPreset,omitempty"`
 }
 
 // ParametersConfig 是项目参数定义领域模型。
@@ -196,7 +197,7 @@ func normalizeParamDefs(defs []ParamDef) ([]ParamDef, error) {
 		if label == "" {
 			label = key
 		}
-		out = append(out, ParamDef{Key: key, Label: label, Type: typ, Default: d.Default, Options: opts, Required: d.Required})
+		out = append(out, ParamDef{Key: key, Label: label, Type: typ, Default: d.Default, Options: opts, Required: d.Required, AllowPreset: d.AllowPreset})
 	}
 	return out, nil
 }

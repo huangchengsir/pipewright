@@ -38,14 +38,15 @@ var (
 
 // CustomNode 是一份命名、可复用的单节点定义(NodeType + Config 快照)。
 type CustomNode struct {
-	ID          string
-	Name        string
-	Description string
-	NodeType    string
-	Summary     string
-	Config      map[string]any
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID            string
+	Name          string
+	Description   string
+	NodeType      string
+	Summary       string
+	Config        map[string]any
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	LatestVersion int64
 }
 
 // CustomNodeInput 是创建/更新自定义节点的入参。Config 为自由 KV(不含明文 secret)。
@@ -87,7 +88,8 @@ func (s *customNodeService) List(ctx context.Context) ([]CustomNode, error) {
 		return nil, err
 	}
 	rows, err := configstate.Queryer(ctx, s.db).QueryContext(ctx,
-		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at
+		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at,
+		        (SELECT MAX(v.version_no) FROM custom_node_versions v WHERE v.node_id=custom_nodes.id)
 		 FROM custom_nodes WHERE `+predicate.SQL+` ORDER BY name ASC`, predicate.Args...)
 	if err != nil {
 		return nil, fmt.Errorf("library: list custom nodes: %w", err)
@@ -115,7 +117,8 @@ func (s *customNodeService) Get(ctx context.Context, id string) (*CustomNode, er
 	}
 	args := append([]any{strings.TrimSpace(id)}, predicate.Args...)
 	row := configstate.Queryer(ctx, s.db).QueryRowContext(ctx,
-		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at
+		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at,
+		        (SELECT MAX(v.version_no) FROM custom_node_versions v WHERE v.node_id=custom_nodes.id)
 		 FROM custom_nodes WHERE id = ? AND `+predicate.SQL, args...)
 	n, err := scanCustomNode(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -141,7 +144,7 @@ func (s *customNodeService) create(ctx context.Context, in CustomNodeInput) (*Cu
 	if err != nil {
 		return nil, err
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+	nowStr := draftStamp(time.Now())
 	_, err = configstate.Queryer(ctx, s.db).ExecContext(ctx,
 		`INSERT INTO custom_nodes (id, name_scope, name, description, node_type, summary, config_json, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -154,6 +157,9 @@ func (s *customNodeService) create(ctx context.Context, in CustomNodeInput) (*Cu
 		return nil, fmt.Errorf("library: insert custom node: %w", err)
 	}
 	if err = tenancy.RecordOwnership(ctx, s.db, "custom_node", id, ""); err != nil {
+		return nil, err
+	}
+	if err = insertCustomNodeVersion(ctx, s.db, id, 1, nodeType, strings.TrimSpace(in.Summary), configJSON, nowStr); err != nil {
 		return nil, err
 	}
 	return s.created(ctx, id)
@@ -179,7 +185,7 @@ func (s *customNodeService) update(ctx context.Context, id string, in CustomNode
 	if _, err = availableName(ctx, s.db, "custom_nodes", id, name, ErrCustomNodeNameTaken); err != nil {
 		return nil, err
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+	nowStr := draftStamp(time.Now())
 	_, err = configstate.Queryer(ctx, s.db).ExecContext(ctx,
 		`UPDATE custom_nodes SET name = ?, description = ?, node_type = ?, summary = ?, config_json = ?, updated_at = ?
 		 WHERE id = ?`,
@@ -198,6 +204,13 @@ func (s *customNodeService) delete(ctx context.Context, id string) error {
 	if err := tenancy.Check(ctx, s.db, "custom_node.delete", "custom_node", strings.TrimSpace(id)); err != nil {
 		return err
 	}
+	inUse, err := customNodeInUse(ctx, s.db, id)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return ErrCustomNodeInUse
+	}
 	res, err := configstate.Queryer(ctx, s.db).ExecContext(ctx,
 		`DELETE FROM custom_nodes WHERE id = ?`, strings.TrimSpace(id))
 	if err != nil {
@@ -209,6 +222,9 @@ func (s *customNodeService) delete(ctx context.Context, id string) error {
 	}
 	if n == 0 {
 		return ErrCustomNodeNotFound
+	}
+	if _, err := configstate.Queryer(ctx, s.db).ExecContext(ctx, "DELETE FROM custom_node_versions WHERE node_id=?", strings.TrimSpace(id)); err != nil {
+		return err
 	}
 	return removeOwnership(ctx, s.db, "custom_node", strings.TrimSpace(id))
 }
@@ -239,8 +255,9 @@ func scanCustomNode(row rowScanner) (*CustomNode, error) {
 	var (
 		id, name, desc, nodeType, summary, configJSON string
 		createdStr, updatedStr                        string
+		latest                                        sql.NullInt64
 	)
-	if err := row.Scan(&id, &name, &desc, &nodeType, &summary, &configJSON, &createdStr, &updatedStr); err != nil {
+	if err := row.Scan(&id, &name, &desc, &nodeType, &summary, &configJSON, &createdStr, &updatedStr, &latest); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows
 		}
@@ -260,14 +277,15 @@ func scanCustomNode(row rowScanner) (*CustomNode, error) {
 	created, _ := time.Parse(time.RFC3339, createdStr)
 	updated, _ := time.Parse(time.RFC3339, updatedStr)
 	return &CustomNode{
-		ID:          id,
-		Name:        name,
-		Description: desc,
-		NodeType:    nodeType,
-		Summary:     summary,
-		Config:      config,
-		CreatedAt:   created,
-		UpdatedAt:   updated,
+		ID:            id,
+		Name:          name,
+		Description:   desc,
+		NodeType:      nodeType,
+		Summary:       summary,
+		Config:        config,
+		CreatedAt:     created,
+		UpdatedAt:     updated,
+		LatestVersion: latest.Int64,
 	}, nil
 }
 
@@ -287,7 +305,8 @@ func (s *customNodeService) Delete(ctx context.Context, id string) error {
 
 func (s *customNodeService) created(ctx context.Context, id string) (*CustomNode, error) {
 	row := configstate.Queryer(ctx, s.db).QueryRowContext(ctx,
-		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at
+		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at,
+		        (SELECT MAX(v.version_no) FROM custom_node_versions v WHERE v.node_id=custom_nodes.id)
 		 FROM custom_nodes WHERE id = ?`, id)
 	n, err := scanCustomNode(row)
 	if errors.Is(err, sql.ErrNoRows) {

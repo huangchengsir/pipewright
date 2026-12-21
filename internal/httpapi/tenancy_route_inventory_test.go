@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"github.com/go-chi/chi/v5"
+	"github.com/huangchengsir/pipewright/internal/integrationzone"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ import (
 // Domain/actor/action evidence remains in the separate tenancy integration tests.
 func TestRegisteredAPIRoutesRequireAuthentication(t *testing.T) {
 	f := platformSetup(t)
-	h := New(testWebFSAuth(), nil, WithPlatformLogin(f.s), WithConfigManagement(f.store.DB, nil, false), WithTenancyAccounts(tenancy.NewAccounts(f.store.DB)), WithTenancyRepository(tenancy.NewRepository(f.store.DB)))
+	h := New(testWebFSAuth(), nil, WithPlatformLogin(f.s), WithConfigManagement(f.store.DB, nil, false), WithTenancyAccounts(tenancy.NewAccounts(f.store.DB)), WithTenancyRepository(tenancy.NewRepository(f.store.DB)), WithIntegrationZone(integrationzone.New(f.store.DB, nil, nil)))
 	routes, ok := h.(chi.Routes)
 	if !ok {
 		t.Fatal("router does not expose registered routes")
@@ -25,6 +26,7 @@ func TestRegisteredAPIRoutesRequireAuthentication(t *testing.T) {
 		"POST /api/auth/login":            true, "GET /api/auth/session": true,
 		"GET /api/auth/platform/providers": true, "POST /api/auth/platform/{provider}/start": true,
 		"GET /api/auth/platform/{provider}/callback": true, "POST /api/webhooks/{token}": true,
+		"POST /api/webhooks/github/{token}": true,
 	}
 	placeholder := regexp.MustCompile(`\{[^}]+\}`)
 	var inventory []string

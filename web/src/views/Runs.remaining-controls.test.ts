@@ -1,5 +1,5 @@
 import { createPinia,setActivePinia } from 'pinia'
-import { flushPromises,mount,type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises,mount,type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory,createRouter,RouterView } from 'vue-router'
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest'
 import { access } from '../api/access'
@@ -7,11 +7,12 @@ import { usePermissionStore } from '../stores/permissions'
 import { useSessionStore } from '../stores/session'
 import Runs from './Runs.vue'
 
+const runPortal = () => new DOMWrapper(document.body)
 const api=vi.hoisted(()=>({list:vi.fn(),projects:vi.fn(),trigger:vi.fn()}))
 vi.mock('../api/access',()=>({access:{decisions:vi.fn()}}))
 vi.mock('../api/runs',()=>({listRuns:api.list,triggerManual:api.trigger}))
 vi.mock('../api/projects',()=>({listProjects:api.projects}))
-vi.mock('../api/parameters',async original=>({...await original<typeof import('../api/parameters')>(),getParameters:vi.fn().mockResolvedValue([])}))
+vi.mock('../api/parameters',async original=>({...await original<typeof import('../api/parameters')>(),getParameters:vi.fn().mockResolvedValue([]),getParameterPresets:async()=>({items:[],allowedKeys:[]})}))
 const row={id:'r1',projectId:'p1',projectName:'Project A',status:'failed',trigger:{type:'manual',branch:'trunk',commit:'abc',actor:'fixture'},createdAt:'2026-10-30T00:00:00Z',durationMs:1000}
 const team=(teamId='team-a')=>expect.objectContaining({headers:{'X-Pipewright-Team':teamId},signal:expect.any(AbortSignal)})
 let wrapper:VueWrapper|undefined
@@ -23,7 +24,7 @@ async function render(path='/runs'){
     {path:'/runs/:id',name:'run-detail',component:{template:'<div>Run</div>'}},
   ]})
   await router.push(path)
-  const view=mount(RouterView,{attachTo:document.body,global:{plugins:[router],stubs:{Teleport:true}}})
+  const view=mount(RouterView,{attachTo:document.body,global:{plugins:[router]}})
   wrapper=view
   await settle()
   return {view,router}
@@ -70,7 +71,7 @@ describe('actual run list filters and trigger dismissal',()=>{
     expect(api.projects).toHaveBeenLastCalledWith(team())
     await view.get('.btn-run').trigger('click')
     await settle()
-    expect(view.findAll('#trigger-project option').map(el=>el.attributes('value'))).toEqual(['','p1'])
+    expect(runPortal().findAll('#trigger-project option').map(el=>el.attributes('value'))).toEqual(['','p1'])
     expect(api.trigger).not.toHaveBeenCalled()
   })
 
@@ -97,17 +98,17 @@ describe('actual run list filters and trigger dismissal',()=>{
   it.each(['header','backdrop','Escape'] as const)('dismisses the actual trigger form via %s without dispatching the abandoned project draft',async kind=>{
     const {view,router}=await render()
     await view.get('.btn-run').trigger('click')
-    await view.get('#trigger-project').setValue('p1')
-    await view.get('#trigger-branch').setValue('explicit-test')
-    const retained=view.get('form.modal-form')
-    if(kind==='header')await view.get('.modal-close').trigger('click')
+    await runPortal().get('#trigger-project').setValue('p1')
+    await runPortal().get('#trigger-branch').setValue('explicit-test')
+    const retained=runPortal().get('form.modal-form')
+    if(kind==='header')await runPortal().get('.modal-close').trigger('click')
     else if(kind==='backdrop'){
-      await view.get('.modal--sm').trigger('click')
-      expect(view.find('.modal-scrim').exists()).toBe(true)
-      await view.get('.modal-scrim').trigger('click')
-    }else await view.get('.modal-scrim').trigger('keydown',{key:'Escape'})
+      await runPortal().get('.modal--sm').trigger('click')
+      expect(runPortal().find('.modal-scrim').exists()).toBe(true)
+      await runPortal().get('.modal-scrim').trigger('click')
+    }else await runPortal().get('.modal-scrim').trigger('keydown',{key:'Escape'})
     await settle()
-    expect(view.find('.modal-scrim').exists()).toBe(false)
+    expect(runPortal().find('.modal-scrim').exists()).toBe(false)
     await retained.trigger('submit')
     await settle()
     expect(api.trigger).not.toHaveBeenCalled()
@@ -131,7 +132,7 @@ describe('actual run list filters and trigger dismissal',()=>{
     canStart=false
     const {view}=await render()
     expect(view.find('.btn-run').exists()).toBe(false)
-    expect(view.find('.modal-scrim').exists()).toBe(false)
+    expect(runPortal().find('.modal-scrim').exists()).toBe(false)
     await view.findAll('.filter-tab')[3]!.trigger('click')
     await settle()
     expect(api.list).toHaveBeenLastCalledWith({page:1,pageSize:20,status:'failed'},team())
@@ -141,17 +142,17 @@ describe('actual run list filters and trigger dismissal',()=>{
   it('submits only the current native form after reopening an abandoned manual project draft',async()=>{
     const {view,router}=await render()
     await view.get('.btn-run').trigger('click')
-    await view.get('#trigger-project').setValue('p1')
-    await view.get('#trigger-branch').setValue('old-branch')
-    const retained=view.get('form.modal-form')
-    await view.get('.modal-close').trigger('click')
+    await runPortal().get('#trigger-project').setValue('p1')
+    await runPortal().get('#trigger-branch').setValue('old-branch')
+    const retained=runPortal().get('form.modal-form')
+    await runPortal().get('.modal-close').trigger('click')
     await view.get('.btn-run').trigger('click')
-    await view.get('#trigger-project').setValue('p1')
-    await view.get('#trigger-branch').setValue('new-explicit-branch')
+    await runPortal().get('#trigger-project').setValue('p1')
+    await runPortal().get('#trigger-branch').setValue('new-explicit-branch')
     await retained.trigger('submit')
     await settle()
     expect(api.trigger).not.toHaveBeenCalled()
-    await view.get('form.modal-form').trigger('submit')
+    await runPortal().get('form.modal-form').trigger('submit')
     await settle()
     expect(api.trigger).toHaveBeenCalledExactlyOnceWith('p1',{branch:'new-explicit-branch'},team())
     expect(router.currentRoute.value.params.id).toBe('manual')

@@ -40,6 +40,17 @@ export interface Team {
   name: string;
   revision: number;
 }
+export interface TeamDeletionPlan extends Team {
+  defaultTeam: boolean;
+  members: number;
+  projects: number;
+  ownedResources: number;
+  environmentBindings: number;
+  executionNodes: number;
+  executionGrants: number;
+  releaseRecords: number;
+  canDelete: boolean;
+}
 export interface Binding {
   roleId: string;
   scope: AccessScope;
@@ -138,6 +149,12 @@ export const access = {
     http.delete<void>(`${root}/self/sessions/${encodeURIComponent(id)}`),
   teams: () => http.get<Team[]>(`${root}/teams`,{throwOnUnauthorized:true}),
   createTeam: (name: string) => http.post<Team>(`${root}/teams`, { name }),
+  previewTeamDeletion: (team: string) =>
+    http.get<TeamDeletionPlan>(`${teamPath(team)}/deletion-preview`),
+  deleteTeam: (plan: TeamDeletionPlan, confirmedName: string) =>
+    http.delete<void>(teamPath(plan.id), {
+      body: JSON.stringify({ confirmedName, expectedRevision: plan.revision }),
+    }),
   catalog: () =>
     http.get<{ version: number; actions: Action[] }>(`${root}/catalog`),
   roles: (team: string) => http.get<Role[]>(`${teamPath(team)}/roles`),

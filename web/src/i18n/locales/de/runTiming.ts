@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "<1 s",
+  title: "Laufzeiten",
+  total: "Gesamtdauer",
+  queue: "Warteschlange",
+  unrecorded: "Nicht erfasst",
+  inProgress: "Lauf in Bearbeitung",
+  critical: "Kritischer Pfad",
+  criticalUnavailable: "Die Aufzeichnungen reichen nicht aus, um den kritischen Pfad zu bestimmen.",
+  noPhases: "Keine Phasenzeiten erfasst. Aufgezeichnete Schrittzeiten werden angezeigt.",
+  timeline: "Zeitachse des Laufs",
+  seconds: "{seconds} s",
+  phase: {
+    checkout: "Code auschecken",
+    cacheRestore: "Abhängigkeitscache wiederherstellen",
+    script: "Skript ausführen",
+    build: "Build",
+    deploy: "Bereitstellung",
+  },
+};

@@ -1,8 +1,11 @@
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import type { BuildConfig } from '../../api/pipelineSettings'
 import VarsCacheTab from './VarsCacheTab.vue'
+
+beforeEach(() => { setActivePinia(createPinia()) })
 
 function build(): BuildConfig {
   return {

@@ -123,7 +123,7 @@ func TestUnknownScriptEntrypointPolicyNeverLaunches(t *testing.T) {
 		step := pipeline.PipelineStep{Image: "cli:local", Commands: []string{"echo side-effect"}}
 		var err error
 		if remote {
-			err = b.runScriptOnDriver(ctx, d, nil, step, t.TempDir())
+			err = b.runScriptOnDriver(ctx, d, nil, step, t.TempDir(), nil)
 		} else {
 			err = b.runScriptStep(ctx, newFakeSink(), 0, step, t.TempDir())
 		}

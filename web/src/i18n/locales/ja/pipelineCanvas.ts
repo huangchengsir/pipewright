@@ -4,6 +4,7 @@ export default {
   addStageAria: '新しいステージを追加',
   addStage: '+ ステージを追加',
   viewYaml: 'YAML ソースを表示',
+  saveBeforeCopyYaml: 'キャンバスを保存すると YAML をコピーできます。',
   pickerTitleChange: 'ジョブタイプを変更',
   pickerTitleAdd: 'ジョブを追加',
   stageBuild: 'ビルド',
@@ -106,5 +107,7 @@ export default {
   loading: '読み込み中…',
   customBadge: 'カスタム',
   savedCustomNode: '保存済みのカスタムノード',
+  linkReusableNode: "ローカル設定を保持して関連付け",
+  reusableVersionUnavailable: "再利用ノードのバージョンを読み込めませんでした。",
   currentBadge: '現在',
 }

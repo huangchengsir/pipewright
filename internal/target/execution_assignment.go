@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/mask"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrExecutionNodeAssigned reports a host identity already reserved by another team.
+var ErrExecutionNodeAssigned = fmt.Errorf("target: execution node already assigned: %w", tenancy.ErrForbidden)
 
 // An assignment is authored by the instance administrator. Neither a team role
 // nor an editable server address can create or widen this execution boundary.
@@ -122,7 +126,7 @@ func (s *service) AssignExecution(ctx context.Context, id, hostKey string) (resu
 			if errors.Is(e, sql.ErrNoRows) {
 				_, e = q.ExecContext(txctx, `INSERT INTO access_execution_nodes(identity_key,tenant_id,created_at) VALUES(?,?,?)`, key, team, time.Now().Unix())
 			} else if e == nil && existing != team {
-				return tenancy.ErrForbidden
+				return ErrExecutionNodeAssigned
 			}
 			if e != nil {
 				return e

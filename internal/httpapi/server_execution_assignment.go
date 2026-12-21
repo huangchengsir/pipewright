@@ -39,6 +39,10 @@ func makeExecutionAssignmentHandler(service target.Service) http.HandlerFunc {
 		} else {
 			value, err = svc.GetExecutionAssignment(r.Context(), chi.URLParam(r, "id"))
 		}
+		if errors.Is(err, target.ErrExecutionNodeAssigned) {
+			writeError(w, http.StatusConflict, "execution_node_assigned", "该 SSH 主机或指纹已保留给其他团队，请使用独立的执行节点")
+			return
+		}
 		if errors.Is(err, target.ErrHostIdentity) {
 			writeError(w, 400, "invalid_host_key", "Invalid SSH host fingerprint")
 			return

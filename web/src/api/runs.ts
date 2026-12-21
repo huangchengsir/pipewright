@@ -148,6 +148,15 @@ export interface ArtifactDTO {
 
 // ─── Run Detail (frozen DTO contract — do not change shape) ─────────────────
 
+export type TimingKind = "checkout" | "cacheRestore" | "script" | "build" | "deploy";
+
+export interface TimingSpan {
+  kind: TimingKind;
+  stepId?: string;
+  startedMs: number;
+  finishedMs: number;
+}
+
 export interface RunDetail {
   accessEnvironmentId?: string;
   executionKind?: string;
@@ -161,6 +170,7 @@ export interface RunDetail {
   status: RunStatus;
   trigger: RunTrigger;
   steps: RunStep[];
+  timingSpans?: TimingSpan[];
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -659,7 +669,7 @@ export function abortDeploy(id: string, options?: HttpOptions): Promise<DeployRu
 // Same-origin EventSource carries session cookie automatically.
 // On connection error, falls back to polling getRun (graceful degradation).
 
-export type SseStatusEvent = { runId: string; status: RunStatus };
+export type SseStatusEvent = { runId: string; status: RunStatus; timingSpans?: TimingSpan[] };
 export type SseStepEvent = { runId: string; step: RunStep };
 // The "log" event payload IS a RunLogLine (no envelope) — matches the frozen
 // contract: {"seq","ts","stream","stepOrdinal","text"}.
@@ -697,7 +707,7 @@ export function subscribeRunEvents(
         .then((run) => {
           if (closed) return;
           // Synthesize a status event from polled data
-          handlers.onStatus({ runId, status: run.status });
+          handlers.onStatus({ runId, status: run.status, timingSpans: run.timingSpans });
           // Synthesize step events
           for (const step of run.steps) {
             handlers.onStep({ runId, step });

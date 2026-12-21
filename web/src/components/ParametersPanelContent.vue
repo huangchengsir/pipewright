@@ -19,6 +19,7 @@ import { HttpError } from '../api/http'
 import {useAuthorizedRequestScope} from '../composables/useAuthorizedRequestScope'
 import {usePermission} from '../composables/usePermission'
 import PermissionGate from './PermissionGate.vue'
+import RunParameterPresets from './RunParameterPresets.vue'
 import { configRevisionOf } from '../api/configRevision'
 import { useProjectConfigRevisionParticipant } from '../composables/useProjectConfigRevisions'
 
@@ -43,6 +44,9 @@ type LoadState = 'idle' | 'loading' | 'error'
 const loadState = ref<LoadState>('idle')
 const loadError = ref('')
 const rows = ref<Row[]>([])
+const savedDefinitions = ref<ParamDef[]>([])
+const presetSettingsOpen = ref(false)
+const presetSettingsValues = ref<Record<string, string>>({})
 const saveSubmitting = ref(false)
 const saveBanner = ref('')
 const saveSuccess = ref(false)
@@ -66,6 +70,7 @@ function toRow(d: ParamDef): Row {
     options: d.options ?? [],
     optionsText: (d.options ?? []).join(', '),
     required: d.required,
+    allowPreset: d.allowPreset,
   }
 }
 
@@ -82,6 +87,7 @@ async function load(): Promise<void> {
     if (!scope.active() || id !== props.projectId || generation !== loadGeneration) return
     if (initial && !revisionSync.canAcceptInitialRead()) return
     configRevision.value = configRevisionOf(definitions)
+    savedDefinitions.value = definitions
     rows.value = definitions.map(toRow)
     loadState.value = 'idle'
   } catch (err) {
@@ -108,6 +114,7 @@ function clearBanner(): void {
 }
 function onTypeChange(row: Row): void {
   if (row.type !== 'choice') row.optionsText = ''
+  if (row.type === 'string') row.allowPreset = false
   clearBanner()
 }
 
@@ -126,6 +133,7 @@ async function handleSave(): Promise<void> {
         ? r.optionsText.split(',').map((s) => s.trim()).filter((s) => s !== '')
         : undefined,
     required: r.required,
+    allowPreset: r.type !== 'string' && r.allowPreset === true,
   }))
   saveSubmitting.value = true
   try {
@@ -133,6 +141,8 @@ async function handleSave(): Promise<void> {
     if (!scope.active() || id !== props.projectId) return
     revisionSync.committed(previousRevision, definitions, id)
     configRevision.value = configRevisionOf(definitions)
+    savedDefinitions.value = definitions
+    presetSettingsOpen.value = false
     rows.value = definitions.map(toRow)
     saveSuccess.value = true
     saveBanner.value = t('projectPanels.parameters.savedOk')
@@ -152,10 +162,16 @@ const edit=usePermission({action:'pipeline.edit',resourceId:props.projectId})
 const canEdit=computed(()=>edit.allowed.value)
 const scope=useAuthorizedRequestScope({action:'pipeline.read',resourceId:props.projectId},()=>{
  loadGeneration++;configRevision.value=undefined;saveBanner.value='';saveSuccess.value=false;rows.value=[]
+ savedDefinitions.value=[];presetSettingsOpen.value=false;presetSettingsValues.value={}
 })
 const canSave=canEdit
 onMounted(load)
-watch(() => props.projectId, load)
+watch(() => props.projectId, () => {
+  savedDefinitions.value = []
+  presetSettingsOpen.value = false
+  presetSettingsValues.value = {}
+  void load()
+})
 </script>
 
 <template>
@@ -225,6 +241,10 @@ watch(() => props.projectId, load)
               <span>{{ t('projectPanels.parameters.required') }}</span>
             </label>
           </div>
+          <label v-if="row.type !== 'string'" class="def-req">
+            <input v-model="row.allowPreset" type="checkbox" @change="clearBanner" :disabled="!canEdit" />
+            <span>{{ t('projectPanels.parameters.presetAllow') }}</span>
+          </label>
         </div>
 
         <button class="link-add" @click="addRow" :disabled="!canEdit">{{ t('projectPanels.parameters.addParam') }}</button>
@@ -232,11 +252,25 @@ watch(() => props.projectId, load)
         <p v-if="saveBanner" class="banner" :class="saveSuccess ? 'banner--ok' : 'banner--err'" role="status">{{ saveBanner }}</p>
 
         <div class="save-row">
+          <PermissionGate :query="{action:'pipeline.edit',resourceId:props.projectId}">
+            <button type="button" class="link-add" :aria-expanded="presetSettingsOpen" @click="presetSettingsOpen = !presetSettingsOpen">
+              {{ t('projectPanels.parameters.presetManage') }}
+            </button>
+          </PermissionGate>
           <PermissionGate :query="{action:'pipeline.edit',resourceId:props.projectId}"><button class="btn-primary" :disabled="!canSave || saveSubmitting" :aria-busy="saveSubmitting" @click="handleSave">
             <span v-if="saveSubmitting" class="spinner" aria-hidden="true" />
             {{ saveSubmitting ? t('projectPanels.parameters.saving') : t('projectPanels.parameters.save') }}
           </button></PermissionGate>
         </div>
+        <RunParameterPresets
+          v-if="presetSettingsOpen && canEdit"
+          :key="props.projectId"
+          :project-id="props.projectId"
+          :definitions="savedDefinitions"
+          :disabled="saveSubmitting"
+          manage-only
+          v-model="presetSettingsValues"
+        />
       </template>
     </div>
   </section>
@@ -296,7 +330,7 @@ watch(() => props.projectId, load)
 .banner--ok { color: var(--color-success, #16a34a); }
 .banner--err { color: var(--color-danger, #dc2626); }
 
-.save-row { display: flex; justify-content: flex-end; }
+.save-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .btn-primary {
   display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 16px;
   border: none; background: var(--color-primary); color: #fff;

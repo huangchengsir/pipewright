@@ -24,14 +24,16 @@ import (
 
 // customNodeDTO 是自定义节点对外 DTO(冻结契约;camelCase;含完整 config 供回填)。
 type customNodeDTO struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	NodeType    string         `json:"nodeType"`
-	Summary     string         `json:"summary"`
-	Config      map[string]any `json:"config"`
-	CreatedAt   string         `json:"createdAt"`
-	UpdatedAt   string         `json:"updatedAt"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Description   string         `json:"description"`
+	NodeType      string         `json:"nodeType"`
+	Summary       string         `json:"summary"`
+	Config        map[string]any `json:"config"`
+	CreatedAt     string         `json:"createdAt"`
+	UpdatedAt     string         `json:"updatedAt"`
+	DraftRevision string         `json:"draftRevision"`
+	LatestVersion int64          `json:"latestVersion"`
 }
 
 func toCustomNodeDTO(n *library.CustomNode) customNodeDTO {
@@ -40,14 +42,16 @@ func toCustomNodeDTO(n *library.CustomNode) customNodeDTO {
 		cfg = map[string]any{}
 	}
 	return customNodeDTO{
-		ID:          n.ID,
-		Name:        n.Name,
-		Description: n.Description,
-		NodeType:    n.NodeType,
-		Summary:     n.Summary,
-		Config:      cfg,
-		CreatedAt:   n.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:   n.UpdatedAt.UTC().Format(time.RFC3339),
+		ID:            n.ID,
+		Name:          n.Name,
+		Description:   n.Description,
+		NodeType:      n.NodeType,
+		Summary:       n.Summary,
+		Config:        cfg,
+		CreatedAt:     n.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:     n.UpdatedAt.UTC().Format(time.RFC3339),
+		DraftRevision: n.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		LatestVersion: n.LatestVersion,
 	}
 }
 
@@ -61,6 +65,10 @@ func writeCustomNodeError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "custom_node_not_found", "自定义节点不存在")
 	case errors.Is(err, library.ErrCustomNodeNameTaken):
 		writeError(w, http.StatusConflict, "custom_node_name_taken", "自定义节点名已被占用")
+	case errors.Is(err, library.ErrCustomNodeVersionNotFound):
+		writeError(w, http.StatusNotFound, "custom_node_version_not_found", "复用节点版本不存在")
+	case errors.Is(err, library.ErrCustomNodeInUse):
+		writeError(w, http.StatusConflict, "custom_node_in_use", "复用节点仍有已保存的引用")
 	case errors.Is(err, library.ErrInvalidCustomNode):
 		writeError(w, http.StatusUnprocessableEntity, "invalid_custom_node", err.Error())
 	default:

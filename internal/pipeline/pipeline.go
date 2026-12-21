@@ -27,7 +27,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/dag"
 	"github.com/huangchengsir/pipewright/internal/store"
-	yaml "gopkg.in/yaml.v3"
 )
 
 // 阶段 kind 枚举(DB 存于 spec_json;JSON 字段 camelCase)。
@@ -68,12 +67,13 @@ var (
 // 整阶段无任何 job needs 时退化为既有「按类型分组串行」(向后兼容存量流水线)。
 // needs 只能引用同阶段内的 job,不可自指 / 成环(保存期校验,见 validateJobDAG)。
 type Job struct {
-	ID      string         `json:"id"`
-	Name    string         `json:"name"`
-	Type    string         `json:"type"`
-	Summary string         `json:"summary"`
-	Config  map[string]any `json:"config"`
-	Needs   []string       `json:"needs,omitempty"`
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Type         string              `json:"type"`
+	Summary      string              `json:"summary"`
+	Config       map[string]any      `json:"config"`
+	Needs        []string            `json:"needs,omitempty"`
+	ReusableNode *ReusableNodeSource `json:"reusableNode,omitempty"`
 }
 
 // Stage 是一个阶段(阶段列),含若干 Job。Kind 为 kind 枚举之一。
@@ -171,6 +171,12 @@ func (s *service) Get(ctx context.Context, projectID string) (*Config, error) {
 
 	cfg, err := s.load(ctx, projectID)
 	if err == nil {
+		// Older rows contain a display-only YAML projection. Read from the saved
+		// graph before filling project defaults so an export is always importable.
+		cfg.YAML, err = renderYAML(cfg.Spec)
+		if err != nil {
+			return nil, err
+		}
 		// 给 git_source 任务预填项目绑定的仓库/分支/凭据(字段留空时)+ 卡片摘要,
 		// 使画布源节点直接展示项目源码信息(经 YAML 导入/手编保存的 source 任务常为空)。
 		s.fillSourceDefaults(ctx, projectID, &cfg.Spec)
@@ -250,6 +256,9 @@ func (s *service) Save(ctx context.Context, projectID string, spec Spec) (*Confi
 	if err := authorizeConfigReferences(ctx, s.db, spec); err != nil {
 		return nil, err
 	}
+	if err := ValidateReusableNodes(ctx, s.db, spec); err != nil {
+		return nil, err
+	}
 	// 确保配置已存在(惰性默认);Get 也完成项目存在性校验。
 	if _, err := s.Get(ctx, projectID); err != nil {
 		return nil, err
@@ -269,6 +278,9 @@ func (s *service) Save(ctx context.Context, projectID string, spec Spec) (*Confi
 			return err
 		}
 		if err := authorizeConfigReferences(txctx, s.db, spec); err != nil {
+			return err
+		}
+		if err := ValidateReusableNodes(txctx, s.db, spec); err != nil {
 			return err
 		}
 
@@ -501,13 +513,17 @@ func normalizeSpec(in Spec) (Spec, error) {
 			if cfg == nil {
 				cfg = map[string]any{}
 			}
+			if err := jb.ReusableNode.Validate(); err != nil {
+				return Spec{}, err
+			}
 			jobs = append(jobs, Job{
-				ID:      jobID,
-				Name:    jobName,
-				Type:    jobType,
-				Summary: strings.TrimSpace(jb.Summary),
-				Config:  cfg,
-				Needs:   normalizeNeeds(jb.Needs),
+				ID:           jobID,
+				Name:         jobName,
+				Type:         jobType,
+				Summary:      strings.TrimSpace(jb.Summary),
+				Config:       cfg,
+				Needs:        normalizeNeeds(jb.Needs),
+				ReusableNode: jb.ReusableNode,
 			})
 		}
 
@@ -669,51 +685,6 @@ func isValidKind(kind string) bool {
 	default:
 		return false
 	}
-}
-
-// yamlSpec / yamlStage / yamlJob 是 YAML 渲染用的稳定形状(确定性字段顺序;
-// 仅用于展示/导出,与持久化 JSON 解耦)。
-type yamlSpec struct {
-	Stages []yamlStage `yaml:"stages"`
-}
-
-type yamlStage struct {
-	Name string    `yaml:"name"`
-	Kind string    `yaml:"kind"`
-	Jobs []yamlJob `yaml:"jobs"`
-}
-
-type yamlJob struct {
-	Name    string         `yaml:"name"`
-	Type    string         `yaml:"type"`
-	Summary string         `yaml:"summary,omitempty"`
-	Config  map[string]any `yaml:"config,omitempty"`
-}
-
-// renderYAML 把 spec 渲染为确定性 YAML 文本(供"查看源码"/导出)。
-func renderYAML(spec Spec) (string, error) {
-	ys := yamlSpec{Stages: make([]yamlStage, 0, len(spec.Stages))}
-	for _, st := range spec.Stages {
-		jobs := make([]yamlJob, 0, len(st.Jobs))
-		for _, jb := range st.Jobs {
-			var cfg map[string]any
-			if len(jb.Config) > 0 {
-				cfg = jb.Config
-			}
-			jobs = append(jobs, yamlJob{
-				Name:    jb.Name,
-				Type:    jb.Type,
-				Summary: jb.Summary,
-				Config:  cfg,
-			})
-		}
-		ys.Stages = append(ys.Stages, yamlStage{Name: st.Name, Kind: st.Kind, Jobs: jobs})
-	}
-	out, err := yaml.Marshal(ys)
-	if err != nil {
-		return "", fmt.Errorf("pipeline: render yaml: %w", err)
-	}
-	return string(out), nil
 }
 
 // isForeignKeyErr 判断错误是否为外键约束失败(modernc sqlite 文本含 FOREIGN KEY)。

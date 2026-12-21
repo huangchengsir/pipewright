@@ -4,6 +4,7 @@ export default {
   addStageAria: '새 스테이지 추가',
   addStage: '+ 스테이지 추가',
   viewYaml: 'YAML 소스 보기',
+  saveBeforeCopyYaml: '캔버스를 저장하면 YAML을 복사할 수 있습니다.',
   pickerTitleChange: '작업 유형 변경',
   pickerTitleAdd: '작업 추가',
   stageBuild: '빌드',
@@ -106,5 +107,7 @@ export default {
   loading: '로딩 중…',
   customBadge: '사용자 정의',
   savedCustomNode: '저장된 사용자 정의 노드',
+  linkReusableNode: "로컬 설정을 유지하며 연결",
+  reusableVersionUnavailable: "재사용 노드 버전을 불러오지 못했습니다.",
   currentBadge: '현재',
 }

@@ -18,6 +18,7 @@ import type {
 import type { Credential } from '../../api/credentials'
 import type { Server } from '../../api/servers'
 import AppSelect from '../ui/AppSelect.vue'
+import ImportVariableGroup from './ImportVariableGroup.vue'
 
 interface Props {
   environments: Environment[]
@@ -149,6 +150,7 @@ function envsKey(list: Environment[]): string {
         value: v.value ?? '',
         credentialId: v.credentialId ?? '',
         maskedValue: v.maskedValue ?? '',
+        sourceGroupId: v.sourceGroupId ?? '',
       })),
       registryType: e.imageRegistry.type,
       registryUrl: e.imageRegistry.url.trim(),
@@ -201,6 +203,10 @@ function addVar(env: EnvRow, secret: boolean): void {
     value: secret ? undefined : '',
     credentialId: secret ? '' : undefined,
   })
+}
+
+function addGroupVariables(env: EnvRow, copies: BuildVar[]): void {
+  env.envVars.push(...copies.map((value) => ({ ...value, _key: keySeq++ })))
 }
 
 function removeVar(env: EnvRow, rowKey: number): void {
@@ -328,6 +334,7 @@ function maskFor(row: VarRow): string {
               <div class="addrow">
                 <button type="button" class="addbtn addbtn--sm" :disabled="disabled" @click="addVar(env, false)">{{ t('pipelinePanels.envAddPlainVar') }}</button>
                 <button type="button" class="addbtn addbtn--sm addbtn--vault" :disabled="disabled" @click="addVar(env, true)">{{ t('pipelinePanels.envAddVaultSecret') }}</button>
+                <ImportVariableGroup :existing="env.envVars" :disabled="disabled" @copied="addGroupVariables(env, $event)" />
               </div>
             </div>
           </div>

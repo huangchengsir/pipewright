@@ -573,6 +573,10 @@ func (t *tapSink) tail() string {
 
 func (t *tapSink) RecordExecution(mode string) { run.RecordExecution(t.StepSink, mode) }
 
+func (t *tapSink) RecordTiming(ctx context.Context, ordinal int, span run.TimingSpan) {
+	run.RecordTiming(ctx, t.StepSink, ordinal, span)
+}
+
 // stageReporter 把一个阶段的节点(job)级 step 上报绑定到各 job 的全局 ordinal,并经 mutex
 // 串行化对 sink 的调用。阶段级日志(无 job 上下文)归到本阶段首个节点 step(firstOrd)。
 type stageReporter struct {
@@ -588,6 +592,10 @@ func (s *stageReporter) RecordExecution(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	run.RecordExecution(s.sink, mode)
+}
+
+func (s *stageReporter) RecordTiming(ctx context.Context, _ int, span run.TimingSpan) {
+	run.RecordTiming(ctx, s.sink, -1, span)
 }
 
 // Log 阶段级日志 → 归到首个节点 step(节点级 reporter 见 jobReporter 覆盖到各自 ordinal)。
@@ -666,6 +674,10 @@ func (j *jobReporter) RecordExecution(mode string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	run.RecordExecution(j.sink, mode)
+}
+
+func (j *jobReporter) RecordTiming(ctx context.Context, _ int, span run.TimingSpan) {
+	run.RecordTiming(ctx, j.sink, j.ordinal, span)
 }
 
 func (j *jobReporter) Log(ctx context.Context, stream, line string) error {

@@ -137,10 +137,18 @@ func compareHistoryNodes(before, after historyNode, reordered bool) HistoryChang
 		a, b := before.job, after.job
 		safe("type", a.Type, b.Type)
 		needs(a.Needs, b.Needs)
+		if !reflect.DeepEqual(a.ReusableNode, b.ReusableNode) {
+			// A library reference may be hidden from the history reader.
+			mark("references")
+		}
 		if a.Summary != b.Summary {
 			mark("summary")
 		}
-		change.Fields = append(change.Fields, changedHistoryConfigFields(a.Config, b.Config)...)
+		for _, field := range changedHistoryConfigFields(a.Config, b.Config) {
+			if !slices.Contains(change.Fields, field) {
+				mark(field)
+			}
+		}
 
 	}
 	switch {

@@ -276,7 +276,8 @@ func (s *service) loadHistoryDetail(ctx context.Context, q configstate.DBTX, pro
 		if err != nil {
 			return err
 		}
-		detail.DraftAvailable = safeHistoricalDraft(spec, currentConfig.Spec) && authorizeConfigReferences(ctx, s.db, spec) == nil
+		detail.DraftAvailable = safeHistoricalDraft(spec, currentConfig.Spec) && authorizeConfigReferences(ctx, s.db, spec) == nil &&
+			ValidateReusableNodes(ctx, s.db, spec) == nil
 	}
 	return nil
 }
@@ -346,6 +347,9 @@ func (s *service) HistoryDraft(ctx context.Context, projectID, versionID string)
 		if err := authorizeConfigReferences(ctx, s.db, spec); err != nil {
 			return err
 		}
+		if err := ValidateReusableNodes(ctx, s.db, spec); err != nil {
+			return err
+		}
 		current, err := s.load(ctx, projectID)
 		if err != nil {
 			return err
@@ -387,7 +391,10 @@ func (s *service) HistoryDraft(ctx context.Context, projectID, versionID string)
 		if now != revision {
 			return ErrHistoryDraftUnavailable
 		}
-		return authorizeConfigReferences(ctx, s.db, draft.Spec)
+		if err := authorizeConfigReferences(ctx, s.db, draft.Spec); err != nil {
+			return err
+		}
+		return ValidateReusableNodes(ctx, s.db, draft.Spec)
 	})
 	if err != nil {
 		return nil, 0, err

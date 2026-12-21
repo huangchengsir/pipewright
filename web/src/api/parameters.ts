@@ -23,6 +23,35 @@ export interface ParamDef {
   default: string
   options?: string[]
   required: boolean
+  allowPreset?: boolean
+}
+
+export interface RunParameterPreset {
+  id: string
+  name: string
+  values: Record<string, string> | null
+  needsReview: boolean
+}
+
+export interface RunParameterPresets {
+  items: RunParameterPreset[]
+  allowedKeys: string[]
+}
+
+function presetPath(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/parameter-presets`
+}
+
+export async function getParameterPresets(projectId: string, options: HttpOptions): Promise<RunParameterPresets> {
+  return http.get<RunParameterPresets>(presetPath(projectId), options)
+}
+
+export async function saveParameterPreset(projectId: string, input: { id: string; name: string; values: Record<string, string> }, revision: string, options: HttpOptions) {
+  return http.put<{ id: string }>(presetPath(projectId), input, configWriteOptions(revision, options))
+}
+
+export function deleteParameterPreset(projectId: string, id: string, revision: string, options: HttpOptions) {
+  return http.delete<{ id: string }>(`${presetPath(projectId)}/${encodeURIComponent(id)}`, configWriteOptions(revision, options))
 }
 
 interface ParametersResponse {

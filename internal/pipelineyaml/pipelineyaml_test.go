@@ -1,7 +1,9 @@
 package pipelineyaml
 
 import (
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -178,8 +180,8 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Config 关键键往返一致。
 			for _, k := range []string{"image", "commands", "workDir", "env", "targetEnv"} {
-				if asString(ja.Config[k]) != asString(jb.Config[k]) {
-					t.Fatalf("阶段 %d 任务 %d config[%q] 往返不一致: %q vs %q", i, j, k, asString(ja.Config[k]), asString(jb.Config[k]))
+				if !reflect.DeepEqual(ja.Config[k], jb.Config[k]) {
+					t.Fatalf("阶段 %d 任务 %d config[%q] 往返不一致", i, j, k)
 				}
 			}
 		}
@@ -201,8 +203,84 @@ func TestNamedArtifactsSurviveYAMLRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := asString(parsed.Spec.Stages[1].Jobs[0].Config["artifacts"]); got != declarations {
+	if got := parsed.Spec.Stages[1].Jobs[0].Config["artifacts"]; got != declarations {
 		t.Fatalf("named artifacts lost in YAML round-trip: %q", got)
+	}
+}
+
+func TestCanvasExportRoundTrip(t *testing.T) {
+	original, err := Parse([]byte(multiStageFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := &original.Spec.Stages[1]
+	build.Jobs = []pipeline.Job{
+		{ID: "a", Name: "A", Type: "script", Config: map[string]any{"commands": "echo A\n\necho again\n"}},
+		{ID: "b", Name: "B", Type: "script", Needs: []string{"a"}},
+		{ID: "c", Name: "C", Type: "script", Needs: []string{"b"}},
+	}
+	build.Matrix = map[string][]string{"TARGET": {"unit", "integration"}}
+	build.Post = []pipeline.PostStep{{Condition: "always", Image: "alpine:3", WorkDir: "build", Commands: []string{"true"}}}
+	build.Services = []pipeline.ServiceSpec{{Name: "cache", Image: "redis:7", Ports: []string{"6379"}}}
+	original.Spec.Stages[2].Jobs[0] = pipeline.Job{
+		ID: "job_deploy", Name: "Kubernetes", Type: pipeline.KubernetesJobType,
+		Config: map[string]any{
+			"version": 2, "mode": "manifest", "connectionId": "conn", "credentialId": "kcred_test",
+			"context": "test", "namespace": "app", "executor": map[string]any{"kind": "local"},
+			"source":         map[string]any{"kind": "git", "path": "deploy/configmap.yml"},
+			"timeoutSeconds": 120, "observeSeconds": 0,
+			"variables": []any{
+				map[string]any{"name": "MESSAGE", "type": "string", "source": "fixed", "value": "001"},
+			},
+		},
+	}
+	want, err := pipeline.NormalizeSpec(original.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	export, err := pipeline.RenderYAML(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse([]byte(export))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Spec, want) || got.YAML != export {
+		t.Fatalf("canvas export lost graph or config on re-import:\n%s", got.YAML)
+	}
+
+	// Protected Kubernetes payloads preserve JSON numbers until written to storage.
+	config := want.Stages[2].Jobs[0].Config
+	config["timeoutSeconds"] = json.Number("120")
+	protectedExport, err := pipeline.RenderYAML(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protectedExport != export {
+		t.Fatal("protected JSON numbers changed the exported scalar type")
+	}
+}
+
+func TestLegacyScalarConfigRemainsText(t *testing.T) {
+	for _, prefix := range []string{"", "version: 1\n"} {
+		cfg, err := Parse([]byte(prefix + `stages:
+  - name: source
+    kind: source
+    jobs:
+      - name: source
+        type: git_source
+        config:
+          count: 001
+          enabled: false
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := cfg.Spec.Stages[0].Jobs[0].Config
+		if config["count"] != "001" || config["enabled"] != "false" {
+			t.Fatalf("legacy scalar semantics changed: %v", config)
+		}
 	}
 }
 

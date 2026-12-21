@@ -342,6 +342,37 @@ func TestSaveGetRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGetRendersLegacyYAMLWithoutRewritingStorage(t *testing.T) {
+	svc, db, projectID := newSvc(t)
+	ctx := context.Background()
+	spec := validSpec()
+	spec.Stages[0].ID = "source"
+	spec.Stages[1].ID = "build"
+	spec.Stages[1].Needs = []string{"source"}
+	saved, err := svc.Save(ctx, projectID, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacy = "stages: []\n"
+	if _, err := db.Exec("UPDATE pipeline_configs SET spec_yaml = ? WHERE project_id = ?", legacy, projectID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Get(ctx, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.YAML != saved.YAML || !strings.Contains(got.YAML, "needs:") {
+		t.Fatalf("editor did not render the legacy row from its saved graph: %q", got.YAML)
+	}
+	stored, err := LoadExisting(ctx, db, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.YAML != legacy || stored.HistoryVersionID != saved.HistoryVersionID {
+		t.Fatalf("reading legacy YAML changed the saved configuration")
+	}
+}
+
 func TestRenderYAMLDeterministic(t *testing.T) {
 	a, err := renderYAML(validSpec())
 	if err != nil {

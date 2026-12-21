@@ -18,6 +18,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/auth"
 	"github.com/huangchengsir/pipewright/internal/configdraft"
 	"github.com/huangchengsir/pipewright/internal/configstate"
+	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/store"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
 )
@@ -279,6 +280,12 @@ func writeConfigError(w http.ResponseWriter, err error) {
 	}
 	status, code := http.StatusServiceUnavailable, "service_unavailable"
 	switch {
+	case errors.Is(err, run.ErrInvalidParameterPreset):
+		status, code = 422, "invalid_parameter_preset"
+	case errors.Is(err, run.ErrParameterPresetNotFound):
+		status, code = 404, "parameter_preset_not_found"
+	case errors.Is(err, run.ErrParameterPresetNameTaken):
+		status, code = 409, "parameter_preset_name_taken"
 	case errors.Is(err, configstate.ErrMaintenanceForbidden):
 		status, code = 403, "permission_denied"
 	case errors.Is(err, configstate.ErrEvidenceUnavailable):
@@ -338,7 +345,10 @@ func configurationPath(path string) (string, bool) {
 	}
 	suffix := strings.Join(p[1:], "/")
 	switch suffix {
-	case "", "trigger", "trigger/secret/reset", "cron", "concurrency", "parameters", "chain", "environments", "pipeline", "pipeline/import", "pipeline/settings", "pipeline/ai-apply", "pipeline/apply-template", "runner", "preview-config":
+	case "", "trigger", "trigger/secret/reset", "cron", "concurrency", "parameters", "parameter-presets", "chain", "environments", "pipeline", "pipeline/import", "pipeline/settings", "pipeline/ai-apply", "pipeline/apply-template", "runner", "preview-config":
+		return p[0], true
+	}
+	if len(p) == 3 && p[1] == "parameter-presets" && p[2] != "" {
 		return p[0], true
 	}
 	return "", false
@@ -386,11 +396,17 @@ func configRevisionMiddleware(db *sql.DB, require bool) func(http.Handler) http.
 				return
 			}
 			w.Header().Set("Cache-Control", "no-store")
+			presetPath := strings.TrimPrefix(r.URL.Path, "/api/projects/"+id+"/")
+			presetRequest := presetPath == "parameter-presets" || strings.HasPrefix(presetPath, "parameter-presets/")
 			if r.Method == http.MethodGet {
+				canRead := func() error { return tenancy.Check(r.Context(), db, "pipeline.read", "project", id) }
+				if presetRequest {
+					canRead = func() error { return run.AuthorizeParameterPresetRead(r.Context(), db, id) }
+				}
 				// A lazy default may be stored by a legacy GET. Retry that safe read
 				// once; never attach a newer baseline to an older response body.
 				for attempt := 0; attempt < 2; attempt++ {
-					if e := tenancy.Check(r.Context(), db, "pipeline.read", "project", id); e != nil {
+					if e := canRead(); e != nil {
 						writeConfigError(w, e)
 						return
 					}
@@ -413,7 +429,7 @@ func configRevisionMiddleware(db *sql.DB, require bool) func(http.Handler) http.
 					if before != after {
 						continue
 					}
-					if e := tenancy.Check(r.Context(), db, "pipeline.read", "project", id); e != nil {
+					if e := canRead(); e != nil {
 						writeConfigError(w, e)
 						return
 					}
@@ -431,7 +447,7 @@ func configRevisionMiddleware(db *sql.DB, require bool) func(http.Handler) http.
 			}
 			result := &configstate.MutationResult{}
 			buf := newConfigResponse()
-			next.ServeHTTP(buf, r.WithContext(configstate.WithMutation(r.Context(), expected, require, result)))
+			next.ServeHTTP(buf, r.WithContext(configstate.WithMutation(r.Context(), expected, require || presetRequest, result)))
 			if result.Successful > 0 {
 				w.Header().Set("X-Config-Revision", configRevision(result.Revision))
 			}

@@ -13,8 +13,8 @@ import "strings"
 //
 // 两组皆设时按「与」:分支命中 **且** 触发类型命中才执行;任一不满足 → skipped。
 type When struct {
-	Branches []string `json:"branches,omitempty"`
-	Events   []string `json:"events,omitempty"`
+	Branches []string `json:"branches,omitempty" yaml:"branches,omitempty"`
+	Events   []string `json:"events,omitempty" yaml:"events,omitempty"`
 }
 
 // IsEmpty 报告该 When 是否无任何条件(总执行)。

@@ -39,6 +39,26 @@ describe('terminal transport start barrier and HTTP compatibility', () => {
     ws.ready(); expect(onOpen).toHaveBeenCalledOnce(); c.send('hello'); expect(ws.send).toHaveBeenLastCalledWith('hello')
     ws.fail('SSH failed'); await flush(); expect(http.post).not.toHaveBeenCalled(); expect(onClose).toHaveBeenCalledWith('SSH failed')
   })
+  it('opens, reads, writes and closes a team terminal with one scoped HTTP transport', async () => {
+    const headers = { 'X-Pipewright-Team': 'team-a' }
+    const onOpen = vi.fn()
+    const connection = openServerTerminal('s', { onData: vi.fn(), onOpen }, '/bin/sh', 'team-a')
+    await flush()
+    expect(Socket.instances).toHaveLength(0)
+    expect(onOpen).toHaveBeenCalledOnce()
+    expect(http.post).toHaveBeenCalledWith('/api/servers/s/terminal/sessions',
+      expect.objectContaining({ shell: '/bin/sh' }), expect.objectContaining({ headers }))
+    expect(http.get).toHaveBeenCalledWith('/api/servers/s/terminal/sessions/session?after=0',
+      expect.objectContaining({ headers }))
+    connection.send('hello')
+    await flush()
+    expect(http.post).toHaveBeenLastCalledWith('/api/servers/s/terminal/sessions/session/input',
+      { seq: 1, data: btoa('hello') }, expect.objectContaining({ headers }))
+    connection.close()
+    expect(http.delete).toHaveBeenCalledWith('/api/servers/s/terminal/sessions/session',
+      expect.objectContaining({ headers }))
+  })
+
   it('locks HTTP before late open, waits for renderer before cursor ACK', async () => {
     let rendered!: () => void
     vi.mocked(http.get).mockResolvedValueOnce({ data: btoa('abc'), next: 3, closed: false, reason: '' })
@@ -60,13 +80,29 @@ describe('terminal transport start barrier and HTTP compatibility', () => {
     expect(inputs).toHaveLength(2); expect(inputs[0]![1]).toEqual({ seq: 1, data: '5LitAw==' }) // UTF-8 中 + Ctrl+C
     expect(inputs[1]![1]).toEqual({ seq: 2, cols: 100, rows: 30 }); expect(onClose).toHaveBeenCalledOnce()
   })
-  it('does not revive callbacks after close racing creation', async () => {
+  it('uses a closed team terminal creation response only to delete its session', async () => {
     let created!: (value: unknown) => void
-    vi.mocked(http.post).mockImplementationOnce(() => new Promise(resolve => { created = resolve }))
-    const onOpen = vi.fn(), onClose = vi.fn();const c = openServerTerminal('s', { onData: vi.fn(), onOpen, onClose })
-    Socket.instances[0]!.fail(); await flush(); c.close(); created({ id: 'late' }); await flush()
-    expect(onOpen).not.toHaveBeenCalled();expect(onClose).not.toHaveBeenCalled()
-    expect(http.delete).toHaveBeenCalledWith('/api/servers/s/terminal/sessions/late', expect.any(Object))
+    vi.mocked(http.post).mockImplementationOnce((_url, _body, options) => new Promise((resolve, reject) => {
+      created = resolve
+      options?.signal?.addEventListener('abort', () => reject(new HttpError(0, null, 'aborted')))
+    }))
+    const onOpen = vi.fn(), onClose = vi.fn(), onTransport = vi.fn()
+    const connection = openServerTerminal('s', { onData: vi.fn(), onOpen, onClose, onTransport }, '/bin/sh', 'old-team')
+    connection.close()
+    const options = vi.mocked(http.post).mock.calls[0]![2]
+    expect(options?.signal?.aborted).toBe(false)
+    expect(options?.handleUnauthorized?.()).toBe(false)
+    created({ id: 'late' })
+    await flush()
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onTransport).not.toHaveBeenCalled()
+    expect(http.get).not.toHaveBeenCalled()
+    expect(http.post).toHaveBeenCalledOnce()
+    expect(http.delete).toHaveBeenCalledExactlyOnceWith('/api/servers/s/terminal/sessions/late', expect.objectContaining({
+      headers: { 'X-Pipewright-Team': 'old-team' },
+      keepalive: true,
+    }))
   })
   it('start timeout never creates HTTP and old server fails with update guidance', async () => {
     const onClose = vi.fn();const c = openServerTerminal('s', { onData: vi.fn(), onClose })

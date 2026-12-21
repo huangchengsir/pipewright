@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS retention_manual_results (
+ run_id VARCHAR(128 CHAR) NOT NULL,
+ result_json CLOB NOT NULL,
+ NOT CLUSTER PRIMARY KEY (run_id)
+) STORAGE(USING LONG ROW);

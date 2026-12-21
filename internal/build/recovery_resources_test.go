@@ -137,6 +137,81 @@ func TestRecoveryToolchainNotStartedResourceIsDrained(t *testing.T) {
 		t.Fatal(records, err, c.removes)
 	}
 }
+
+type canceledToolchainCommander struct {
+	*ownedResourceCommander
+	cancel          context.CancelFunc
+	mode            string
+	postRemoveReads int
+}
+
+func (c *canceledToolchainCommander) Run(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
+	if c.mode == "different-daemon" && args[0] == "info" && len(c.objects) > 0 {
+		return "changed-daemon", "", 0, nil
+	}
+	if args[0] == "inspect" && c.removes != 0 {
+		c.postRemoveReads++
+		if c.mode == "unknown-removal" {
+			return "", "", -1, errors.New("removal status unavailable")
+		}
+		if c.postRemoveReads > 1 {
+			clear(c.objects)
+		}
+	}
+	return c.ownedResourceCommander.Run(ctx, name, args, stdin)
+}
+
+func (c *canceledToolchainCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(string, string)) (int, error) {
+	if args[0] != "run" {
+		return c.ownedResourceCommander.Stream(ctx, name, args, stdin, onLine)
+	}
+	if c.mode != "missing" {
+		c.ownedResourceCommander.Run(ctx, name, append([]string{"create"}, args[1:]...), stdin)
+	}
+	c.cancel()
+	return -1, ctx.Err()
+}
+
+func TestRecoveryCanceledToolchainRequiresExactDrain(t *testing.T) {
+	for _, mode := range []string{"delayed-removal", "missing", "foreign", "different-daemon", "unknown-removal"} {
+		t.Run(mode, func(t *testing.T) {
+			h, parent, driver, c := resourceDriverFixture(t)
+			ctx, cancel := context.WithCancel(parent)
+			defer cancel()
+			c.leave = true
+			c.foreign = mode == "foreign"
+			commander := &canceledToolchainCommander{ownedResourceCommander: c, cancel: cancel, mode: mode}
+			driver.cmdr = commander
+			args := []string{"run", "--rm", "fixture"}
+			code, err := driver.runOwnedToolchain(ctx, args, args, nil)
+			if code >= 0 || !errors.Is(err, context.Canceled) || target.IsNotStarted(err) {
+				t.Fatalf("cancelled after launch: %d, %v", code, err)
+			}
+			records, err := h.s.Resources(parent, "root")
+			if err != nil || len(records) != 1 {
+				t.Fatalf("toolchain receipt unavailable: %v", err)
+			}
+			record := records[0]
+			expectRemoved := mode == "delayed-removal" || mode == "unknown-removal"
+			if expectRemoved != (c.removes == 1) || record.Ref.CreationPending || record.Ref.CreationUnknown == expectRemoved {
+				t.Fatalf("unexpected cleanup evidence in %s", mode)
+			}
+			if expectRemoved && record.Ref.ID != strings.Repeat("b", 64) {
+				t.Fatal("cleanup did not retain the verified container ID")
+			}
+			if mode == "delayed-removal" {
+				if record.State != "drained" || commander.postRemoveReads < 2 {
+					t.Fatal("cleanup released before physical removal")
+				}
+				return
+			}
+			if record.State != "outcome_unknown" {
+				t.Fatal("unverified cleanup released ownership")
+			}
+		})
+	}
+}
+
 func resourceDriverFixture(t *testing.T) (*retryHarness, context.Context, *shellDriver, *ownedResourceCommander) {
 	t.Helper()
 	spec := retrySpec(retryJob("A"))

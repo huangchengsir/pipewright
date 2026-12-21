@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
+	"github.com/huangchengsir/pipewright/internal/target"
 	"github.com/huangchengsir/pipewright/internal/vault"
 )
 
@@ -137,7 +139,7 @@ type fakeCmd struct {
 	stdoutLines []string
 	stderrLines []string
 	exitCode    int
-	startErr    error // 非 nil + exitCode<0 模拟「构建器无法启动」
+	commandErr  error
 }
 
 // recordedExec 记录一次被执行的命令(供断言 array 形态 + stdin 不进 argv)。
@@ -180,13 +182,13 @@ func (c *fakeCommander) record(name string, args []string, stdin string) fakeCmd
 
 func (c *fakeCommander) Run(_ context.Context, name string, args []string, stdin string) (string, string, int, error) {
 	cmd := c.record(name, args, stdin)
-	return strings.Join(cmd.stdoutLines, "\n"), strings.Join(cmd.stderrLines, "\n"), cmd.exitCode, cmd.startErr
+	return strings.Join(cmd.stdoutLines, "\n"), strings.Join(cmd.stderrLines, "\n"), cmd.exitCode, cmd.commandErr
 }
 
 func (c *fakeCommander) Stream(_ context.Context, name string, args []string, stdin string, onLine func(stream, line string)) (int, error) {
 	cmd := c.record(name, args, stdin)
-	if cmd.startErr != nil && cmd.exitCode < 0 {
-		return -1, cmd.startErr
+	if cmd.commandErr != nil && cmd.exitCode < 0 {
+		return -1, cmd.commandErr
 	}
 	for _, l := range cmd.stdoutLines {
 		onLine("stdout", l)
@@ -194,7 +196,45 @@ func (c *fakeCommander) Stream(_ context.Context, name string, args []string, st
 	for _, l := range cmd.stderrLines {
 		onLine("stderr", l)
 	}
-	return cmd.exitCode, nil
+	return cmd.exitCode, cmd.commandErr
+}
+
+func TestBuildCommandOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		code       int
+		err        error
+	}{
+		{"not-started", "构建器无法启动", -1, target.NotStarted(errors.New("exec unavailable"))},
+		{"nonzero-exit", ErrBuildFailed.Error(), 23, errors.New("exit status 23")},
+		{"zero-with-error", "无法确认构建结果", 0, errors.New("receipt unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newFakeCommander()
+			response := fakeCmd{exitCode: tc.code, commandErr: tc.err}
+			cmd.script("build", response)
+			cmd.script("run", response)
+			driver := &shellDriver{bin: "docker", cmdr: cmd}
+			builder := &Builder{driver: driver}
+			ctx := context.Background()
+			sink := newFakeSink()
+			dir := t.TempDir()
+			for _, artifactType := range []string{pipeline.ArtifactImage, pipeline.ArtifactDist} {
+				cfg := pipeline.BuildConfig{ArtifactType: artifactType, Toolchain: pipeline.Toolchain{Language: "node", Version: "20"}}
+				_, artifact, err := builder.build(ctx, sink, 0, &project.Project{Name: "fixture"}, cfg, dir, "deadbeef")
+				if err == nil || err.Error() != tc.want || artifact != nil {
+					t.Fatalf("%s build reported artifact=%v error=%v, want %s", artifactType, artifact, err, tc.want)
+				}
+			}
+			step := pipeline.PipelineStep{Image: "fixture:1", Commands: []string{"true"}}
+			if err := builder.runScriptStep(ctx, sink, 0, step, dir); !errors.Is(err, ErrBuildFailed) {
+				t.Fatalf("local script reported apparent success or wrong error: %v", err)
+			}
+			if err := builder.runScriptOnDriver(ctx, driver, nil, step, dir, nil); !errors.Is(err, ErrBuildFailed) {
+				t.Fatalf("remote script reported apparent success or wrong error: %v", err)
+			}
+		})
+	}
 }
 
 // allArgsText 拼接所有执行过的 args(供断言「secret 值绝不出现在 argv」)。

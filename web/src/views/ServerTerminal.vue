@@ -15,6 +15,8 @@ import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick,
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { setDocumentTitle } from '../router'
+import { usePermissionStore } from '../stores/permissions'
+import { useSessionStore } from '../stores/session'
 import {
   listServers,
   openServerTerminal,
@@ -38,6 +40,11 @@ import type { FitAddon as XFitAddon } from '@xterm/addon-fit'
 const { t: tg } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const session = useSessionStore()
+const permissions = usePermissionStore()
+const team = computed(() => session.user?.multiTenant ? permissions.activeTeam : '')
+const canConnect = computed(() => !!session.user && !session.user.mustChangePassword &&
+  !session.isNetworkError && (!session.user.multiTenant || !!team.value))
 
 const serverId = computed(() => String(route.params.id ?? ''))
 const allowedShells: TerminalShell[] = ['/bin/sh', '/bin/bash', '/bin/ash', '/bin/zsh', 'sh', 'bash']
@@ -151,6 +158,9 @@ let actionSeq = 0
 const targetKey = computed(() =>
   JSON.stringify([
     serverId.value,
+    team.value,
+    session.user,
+    session.isNetworkError,
     containerName.value,
     containerId.value,
     shell.value,
@@ -592,6 +602,7 @@ watch(
   [targetKey],
   () => {
     disconnect()
+    term.value?.reset()
     server.value = null
     void loadServer()
   },
@@ -772,6 +783,7 @@ function promptInitScript(): string {
 }
 
 async function connect(): Promise<void> {
+  if (!canConnect.value) return
   disconnect()
   terminalTransport.value = 'websocket'
 
@@ -825,8 +837,8 @@ async function connect(): Promise<void> {
 
   // 容器模式 → docker exec -it <容器> <shell>;否则主机登录 shell。
   conn.value = isContainer.value
-    ? openContainerTerminal(serverId.value, containerName.value, handlers, shell.value)
-    : openServerTerminal(serverId.value, handlers, shell.value)
+    ? openContainerTerminal(serverId.value, containerName.value, handlers, shell.value, team.value || undefined)
+    : openServerTerminal(serverId.value, handlers, shell.value, team.value || undefined)
 
   if (!resizeObserver && termHost.value) {
     resizeObserver = new ResizeObserver(() => refit())
@@ -976,9 +988,20 @@ function flashToast(kind: ToastKind, msg: string, sub = ''): void {
 }
 
 // ─── lifecycle ───────────────────────────────────────────────────────────────────
-async function loadServer():Promise<void> {
- const id=serverId.value
- try {const list=await listServers();if(!disposed && id===serverId.value)server.value=list.find(s=>s.id===id)??null}catch{/* metadata optional */}
+let metadataRequest: AbortController | undefined
+async function loadServer(): Promise<void> {
+  metadataRequest?.abort()
+  if (!canConnect.value) return
+  const controller = new AbortController()
+  metadataRequest = controller
+  const id = serverId.value
+  const headers = team.value ? { 'X-Pipewright-Team': team.value } : undefined
+  try {
+    const list = await listServers({ headers, signal: controller.signal, throwOnUnauthorized: true })
+    if (!controller.signal.aborted) server.value = list.find(s => s.id === id) ?? null
+  } catch {
+    // Metadata is optional. Starting the terminal still checks authorization.
+  }
 }
 onMounted(async () => {
   // 取服务器信息(顶栏 host 显示);失败不致命(host 退化为 id)。
@@ -993,6 +1016,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed=true;unAuth()
+  metadataRequest?.abort()
   document.removeEventListener('click', closeCtxMenu)
   if (completeTimer) window.clearTimeout(completeTimer)
   resizeObserver?.disconnect()
@@ -1039,7 +1063,7 @@ onBeforeUnmount(() => {
         v-else
         class="tbtn"
         type="button"
-        :disabled="connState === 'connecting'"
+        :disabled="!canConnect || connState === 'connecting'"
         @click="connect"
       >
         {{ connState === 'closed' || connState === 'error' ? tg('serverTerminal.reconnect') : tg('serverTerminal.connect') }}

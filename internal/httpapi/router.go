@@ -36,6 +36,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/dnsprovider"
 	"github.com/huangchengsir/pipewright/internal/environments"
 	"github.com/huangchengsir/pipewright/internal/i18n"
+	"github.com/huangchengsir/pipewright/internal/integrationzone"
 	"github.com/huangchengsir/pipewright/internal/kubernetes"
 	"github.com/huangchengsir/pipewright/internal/library"
 	"github.com/huangchengsir/pipewright/internal/metrics"
@@ -139,8 +140,11 @@ type options struct {
 	templates              library.TemplateService
 	varGroups              library.VarGroupService
 	customNodes            library.CustomNodeService
+	customNodeRollout      *library.CustomNodeRollout
+	customNodeTrial        CustomNodeTrial
 	artifactStore          *artifactstore.Store
 	retention              *retention.Service
+	integrationZone        *integrationzone.Service
 	proxy                  proxy.Service
 	dnsProviders           dnsprovider.Service
 	previewEnvs            PreviewService
@@ -219,6 +223,13 @@ func WithVariableGroups(s library.VarGroupService) Option {
 // 不传则相关端点返回 503(服务未初始化)。
 func WithCustomNodes(s library.CustomNodeService) Option {
 	return func(o *options) { o.customNodes = s }
+}
+
+func WithCustomNodeRollout(rollout *library.CustomNodeRollout, trial CustomNodeTrial) Option {
+	return func(o *options) {
+		o.customNodeRollout = rollout
+		o.customNodeTrial = trial
+	}
 }
 
 // WithVault 注入凭据保险库,挂载 /api/credentials* 路由。
@@ -382,6 +393,10 @@ func WithRetention(s *retention.Service) Option {
 	return func(o *options) { o.retention = s }
 }
 
+func WithIntegrationZone(s *integrationzone.Service) Option {
+	return func(o *options) { o.integrationZone = s }
+}
+
 // WithProxy 注入自动 HTTPS + 域名反向代理服务(R1),挂载 /api/proxy/routes* 路由
 // (GET auth;POST/DELETE auth + CSRF + 审计)。经已注入的 target.Service 在目标主机上编排 Caddy。
 // 不传则相关端点返回 503(服务未初始化)。
@@ -486,7 +501,8 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 
 	// Webhook 接收(公开入口,Story 3.2):豁免 requireAuth + CSRF,靠签名校验。
 	// 必须在受保护 /api 组之外注册;限请求体大小在 handler 内(MaxBytesReader)。
-	r.Post("/api/webhooks/{token}", makeWebhookHandler(o.receiver))
+	r.Post("/api/webhooks/{token}", makeWebhookHandler(o.receiver, false))
+	r.Post("/api/webhooks/github/{token}", makeWebhookHandler(o.receiver, true))
 
 	// 从通知直接审批(公开入口,SECURITY-SENSITIVE):豁免 requireAuth + CSRF——token(HMAC+过期+
 	// 常量时间比较)即认证。GET 仅渲染确认页(无副作用,防 IM 预取自动放行);POST 才解析门。
@@ -510,6 +526,7 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		if o.configDB != nil {
 			ar.Use(configRevisionMiddleware(o.configDB, o.configRequireMatch))
 			mountConfigManagement(ar, o.configDB, o.configDrafts)
+			ar.Get("/resource-usage/{kind}/{id}", makeResourceUsageHandler(o.configDB))
 		}
 		mountDatabaseMigration(ar, o.databaseMigration)
 		mountPlatformAccount(ar, o.platformLogin, svc, o.audit)
@@ -572,6 +589,11 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		ar.Get("/projects/{id}/trigger", makeGetTriggerHandler(t))
 		ar.Put("/projects/{id}/trigger", makeSaveTriggerHandler(t))
 		ar.Post("/projects/{id}/trigger/secret/reset", makeResetTriggerSecretHandler(t, aud))
+		if o.integrationZone != nil {
+			handler := integrationZoneHandler(o.integrationZone, aud)
+			ar.Get("/projects/{id}/integration-zone", handler)
+			ar.Put("/projects/{id}/integration-zone", handler)
+		}
 
 		// 定时(cron)触发配置(Story 8-6)。o.cron 为 nil 时 handler 返回 503。GET 过 auth;PUT 过 auth + CSRF。
 		ar.Get("/projects/{id}/cron", makeGetCronHandler(o.cron))
@@ -584,6 +606,10 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		// 项目级类型化运行参数定义(P0 typed params)。o.parameters 为 nil → handler 返回 503。GET 过 auth;PUT 过 auth + CSRF。
 		ar.Get("/projects/{id}/parameters", makeGetParametersHandler(o.parameters))
 		ar.Put("/projects/{id}/parameters", makeSaveParametersHandler(o.parameters))
+		presets, _ := o.parameters.(run.ParameterPresetService)
+		ar.Get("/projects/{id}/parameter-presets", makeListParameterPresetsHandler(presets))
+		ar.Put("/projects/{id}/parameter-presets", makeSaveParameterPresetHandler(presets, aud))
+		ar.Delete("/projects/{id}/parameter-presets/{presetId}", makeDeleteParameterPresetHandler(presets, aud))
 
 		// 流水线串联(FR-8-11):上游成功后触发下游流水线。o.chain 为 nil → handler 返回 503。
 		// GET 过 auth;PUT 为写方法,过 auth + CSRF。
@@ -892,6 +918,8 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		// 运行数据保留策略(全局)。GET 过 auth;PUT 写方法过 auth + CSRF。
 		ar.Get("/retention/config", makeGetRetentionConfigHandler(o.retention))
 		ar.Put("/retention/config", makeSetRetentionConfigHandler(o.retention))
+		ar.Get("/retention/cleanup-preview", makeCleanupPreviewHandler(o.retention))
+		ar.Post("/retention/cleanup", makeCleanupHandler(o.retention, aud))
 
 		// 自动 HTTPS + 域名反向代理(R1):路由 CRUD;经已装配的 target.Service 在目标主机上编排
 		// Caddy(渲染 Caddyfile + reload),Caddy 自动经 Let's Encrypt(HTTP-01)签发/续期证书。
@@ -1028,6 +1056,7 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		ar.Get("/custom-nodes/{id}", makeGetCustomNodeHandler(cn))
 		ar.Put("/custom-nodes/{id}", makeUpdateCustomNodeHandler(cn, aud))
 		ar.Delete("/custom-nodes/{id}", makeDeleteCustomNodeHandler(cn, aud))
+		mountCustomNodeVersions(ar, cn, o.customNodeRollout, o.customNodeTrial, aud)
 
 		// 后续 story 在此挂载其他 API 路由。
 	})

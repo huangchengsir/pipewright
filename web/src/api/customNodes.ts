@@ -28,6 +28,8 @@ export interface CustomNode {
   config: Record<string, unknown>
   createdAt: string
   updatedAt: string
+  latestVersion?: number
+  draftRevision?: string
 }
 
 export interface SaveCustomNodeInput {
@@ -65,4 +67,69 @@ export async function updateCustomNode(
 
 export async function deleteCustomNode(id: string, options?: HttpOptions): Promise<void> {
   await http.delete<void>(`/api/custom-nodes/${id}`, options)
+}
+
+export interface CustomNodeVersion {
+  version: number
+  nodeType: string
+  summary: string
+  config?: Record<string, unknown>
+  createdAt: string
+}
+
+export interface CustomNodeRolloutJob {
+  jobId: string
+  jobName: string
+  currentVersion: number
+  changed: string[]
+  kept: string[]
+  conflicts: string[]
+}
+
+export interface CustomNodeRolloutProject {
+  projectId: string
+  projectName: string
+  revision: number
+  canApply: boolean
+  jobs: CustomNodeRolloutJob[]
+}
+
+type TrialEnvironment = { id: string; name: string }
+type NodeProjectSelection = { projectId: string; revision: number }
+type RolloutResult = { projectId: string; outcome: 'applied' | 'review_required' }
+
+function versionPath(nodeId: string, version?: number): string {
+  return `/api/custom-nodes/${encodeURIComponent(nodeId)}/versions${version === undefined ? '' : `/${version}`}`
+}
+export function listCustomNodeVersions(nodeId: string, options?: HttpOptions) {
+  return http.get<{ versions: CustomNodeVersion[] }>(versionPath(nodeId), options)
+}
+export function getCustomNodeVersion(nodeId: string, version: number, options?: HttpOptions) {
+  return http.get<CustomNodeVersion>(versionPath(nodeId, version), options)
+}
+export function publishCustomNodeVersion(nodeId: string, expectedVersion: number, draftRevision: string, options?: HttpOptions) {
+  return http.post<CustomNodeVersion>(versionPath(nodeId), { expectedVersion, draftRevision }, options)
+}
+export function previewCustomNodeRollout(nodeId: string, version: number, after: string, options?: HttpOptions) {
+  const query = new URLSearchParams({ after })
+  return http.get<{projects: CustomNodeRolloutProject[]; next: string}>(`${versionPath(nodeId, version)}/rollout?${query}`, options)
+}
+export function getCustomNodeTrialEnvironments(nodeId: string, version: number, projectId: string, options?: HttpOptions) {
+  const query = new URLSearchParams({ projectId })
+  return http.get<{environments: TrialEnvironment[]}>(`${versionPath(nodeId, version)}/trial-environments?${query}`, options)
+}
+export function startCustomNodeTrial(
+  nodeId: string,
+  version: number,
+  input: NodeProjectSelection & { environmentId: string; branch: string; requestId: string },
+  options?: HttpOptions,
+) {
+  return http.post<{runId: string; status: string}>(`${versionPath(nodeId, version)}/trial`, input, options)
+}
+export function verifyCustomNodeTrial(nodeId: string, version: number, runId: string, options?: HttpOptions) {
+  const query = new URLSearchParams({ runId })
+  return http.get<{ verified: boolean }>(`${versionPath(nodeId, version)}/trial-proof?${query}`, options)
+}
+export function applyCustomNodeRollout(nodeId: string, version: number, trialRunId: string, projects: NodeProjectSelection[], options?: HttpOptions) {
+  return http.post<{results: RolloutResult[]}>(`${versionPath(nodeId, version)}/rollout`, { trialRunId, projects }, options)
 }

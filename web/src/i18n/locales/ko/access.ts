@@ -1,5 +1,5 @@
 export default {
-  executor: {"title": "팀 실행 노드", "hint": "연결을 먼저 저장하세요. 저장된 호스트, 사용자 및 자격 증명을 이 팀에 한정합니다. 연결 변경 후 재승인이 필요합니다.", "fingerprint": "SSH 호스트 지문", "fingerprintHint": "신뢰할 수 있는 경로로 SHA256 지문을 확인하세요. 확인되지 않은 키는 승인하지 마세요.", "assigned": "할당됨", "unassigned": "미할당", "approve": "노드 승인", "revoke": "할당 해제", "error": "할당을 읽거나 저장하지 못했습니다.", "saved": "할당 저장됨"},
+  executor: {"title": "팀 실행 노드", "hint": "연결을 먼저 저장하세요. 저장된 호스트, 사용자 및 자격 증명을 이 팀에 한정합니다. 연결 변경 후 재승인이 필요합니다.", "fingerprint": "SSH 호스트 지문", "fingerprintHint": "신뢰할 수 있는 경로로 SHA256 지문을 확인하세요. 확인되지 않은 키는 승인하지 마세요.", "assignedElsewhere": "다른 팀에 예약된 SSH 호스트 또는 지문입니다. 전용 실행 노드를 사용하세요.", "assigned": "할당됨", "unassigned": "미할당", "approve": "노드 승인", "revoke": "할당 해제", "error": "할당을 읽거나 저장하지 못했습니다.", "saved": "할당 저장됨"},
   previewTitle: "권한 미리보기",
   previewHint: "구성원, 작업, 표시 가능한 리소스를 선택하세요. 초안 결과는 현재 권한을 변경하지 않습니다.",
   previewCheck: "권한 확인",

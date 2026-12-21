@@ -477,6 +477,9 @@ func classifyDialErr(err error) error {
 // classifyHandshakeErr 把 SSH 握手错误映射:认证类 → ErrAuth,其余 → ErrUnreachable。
 // 仅看错误**类别**,绝不透传可能含敏感细节的原始文本。
 func classifyHandshakeErr(err error) error {
+	if errors.Is(err, ErrHostIdentity) {
+		return ErrHostIdentity
+	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "unable to authenticate") ||
 		strings.Contains(msg, "auth") ||

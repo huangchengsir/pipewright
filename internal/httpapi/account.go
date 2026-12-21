@@ -78,7 +78,7 @@ func legacyAccountAvailable(w http.ResponseWriter, r *http.Request, svc accountS
 
 // makeChangePasswordHandler 返回 POST /api/account/password handler(认证 + CSRF)。
 // 校验当前口令 → 更新新 argon2id 哈希 → 删除其它会话(当前保留)→ 204。
-// 错当前 → 401 invalid_current_password;弱新口令 → 422 weak_password。
+// 错当前或弱新口令返回 422 表单错误；401 由认证层用于会话失效。
 // 成功后追加 password_change 审计(detail 仅元数据,绝无明文口令)。
 func makeChangePasswordHandler(svc accountService, aud audit.Recorder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +102,7 @@ func makeChangePasswordHandler(svc accountService, aud audit.Recorder) http.Hand
 		case err == nil:
 			// continue
 		case errors.Is(err, auth.ErrInvalidCurrentPassword):
-			writeError(w, http.StatusUnauthorized, "invalid_current_password", "当前口令错误")
+			writeError(w, http.StatusUnprocessableEntity, "invalid_current_password", "当前口令错误")
 			return
 		case errors.As(err, &locked):
 			retry := max(1, int((locked.RetryAfter+time.Second-1)/time.Second))

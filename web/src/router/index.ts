@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useNavigationStore } from '../stores/navigation'
+import { usePermissionStore } from '../stores/permissions'
 
 // Lazy-loaded views
 const Login       = () => import('../views/Login.vue')
@@ -65,6 +66,24 @@ const ServerTerminal = () => import('../views/ServerTerminal.vue')
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to) {
+    if (!to.hash.startsWith('#usage-')) return false
+    const id = to.hash.slice(1)
+    if (document.getElementById(id)) return { el: to.hash }
+    return new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.getElementById(id)) finish()
+      })
+      const timeout = window.setTimeout(finish, 1600)
+      function finish() {
+        observer.disconnect()
+        window.clearTimeout(timeout)
+        if (router.currentRoute.value.fullPath !== to.fullPath || !document.getElementById(id)) resolve(false)
+        else resolve({ el: to.hash })
+      }
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+  },
   routes: [
  {path: '/database-recovery',name:'database-recovery',component:SettingsDatabase,props:{recovery:true},meta:{public:true}},
     // ——— Shell-outside: Login (no rail) ———
@@ -199,7 +218,21 @@ router.beforeEach(async (to) => {
     if (result.user.mustChangePassword && to.name !== 'settings-account') return { name: 'settings-account' }
     if (to.name === 'settings-access' && !result.user.multiTenant) return { name: 'settings-account' }
     if(result.user.multiTenant===true && to.name!=='settings-account') {
-      const navigation=useNavigationStore();await navigation.refresh()
+      const navigation = useNavigationStore()
+      await navigation.refresh()
+      // Terminals open in a new tab. Restore its selected team from the link
+      // only after verifying it is available to the current user.
+      if (to.name === 'server-terminal' && to.query.team !== undefined) {
+        const team = to.query.team
+        if (typeof team !== 'string' || !navigation.teams.some(item => item.id === team)) {
+          return { name: 'settings-account' }
+        }
+        const permissions = usePermissionStore()
+        if (permissions.activeTeam !== team) {
+          permissions.setTeam(team)
+          await navigation.refresh()
+        }
+      }
       if(!navigation.allows(to.path))return {name:'settings-account'}
     }
     return true

@@ -9,6 +9,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/buildcache"
 	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
+	"github.com/huangchengsir/pipewright/internal/run"
 )
 
 // buildcache.go 把「构建依赖缓存」(build cache · P0)接进 dag 阶段执行:script 类 job 执行前
@@ -115,15 +116,17 @@ func parseCacheConfig(jb pipeline.Job, defaults ...pipeline.Cache) jobCacheConfi
 // 缓存库未注入或 job 未配 cachePaths → 无操作。branch 用于默认 key 推导。
 func (b *Builder) restoreJobCache(ctx context.Context, rep dagrun.StageReporter, jb pipeline.Job, branch, workspace string, defaults ...pipeline.Cache) {
 	cc := parseCacheConfig(jb, defaults...)
-	b.restoreCache(ctx, mkLineLogger(ctx, rep), cc, branch, workspace)
+	b.restoreCache(ctx, mkLineLogger(ctx, rep), cc, branch, workspace, rep, 0)
 }
 
-func (b *Builder) restoreCache(ctx context.Context, log func(string, string), cc jobCacheConfig, branch, workspace string) {
+func (b *Builder) restoreCache(ctx context.Context, log func(string, string), cc jobCacheConfig, branch, workspace string, recorder any, ordinal int) {
 	if b.buildCache == nil || !cc.enabled || ctx.Err() != nil {
 		return
 	}
 	key := buildcache.DeriveKey(branch, cc.key, workspace)
+	endRestore := run.MeasureTiming(ctx, recorder, ordinal, run.TimingCacheRestore)
 	hit, err := b.buildCache.Restore(ctx, key, cc.paths, workspace)
+	endRestore()
 	if err != nil {
 		// 仅输入非法才到这(理论上不会);当冷构建处理。
 		log(streamStdout, "缓存恢复跳过(配置无效),本次冷构建")

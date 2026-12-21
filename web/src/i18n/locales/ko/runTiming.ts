@@ -1,0 +1,20 @@
+export default {
+  lessThanSecond: "1초 미만",
+  title: "실행 시간",
+  total: "총 소요 시간",
+  queue: "대기열",
+  unrecorded: "기록 없음",
+  inProgress: "실행 중",
+  critical: "임계 경로",
+  criticalUnavailable: "현재 기록만으로는 임계 경로를 확인할 수 없습니다.",
+  noPhases: "단계별 측정 기록이 없습니다. 저장된 단계 시간만 표시합니다.",
+  timeline: "실행 시간 타임라인",
+  seconds: "{seconds}초",
+  phase: {
+    checkout: "코드 체크아웃",
+    cacheRestore: "종속성 캐시 복원",
+    script: "스크립트 실행",
+    build: "빌드",
+    deploy: "배포",
+  },
+};

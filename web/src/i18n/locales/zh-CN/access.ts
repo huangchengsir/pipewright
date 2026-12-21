@@ -1,5 +1,5 @@
 export default {
-  executor: {"title": "团队执行节点", "hint": "请先保存连接。分配将当前保存的主机、登录用户和凭据限定到本团队；连接变更后需重新批准。", "fingerprint": "SSH 主机指纹", "fingerprintHint": "通过可信渠道核对 SHA256 指纹，不接受未经核实的主机密钥。", "assigned": "已分配", "unassigned": "未分配", "approve": "批准此节点", "revoke": "撤销分配", "error": "无法读取或保存节点分配。", "saved": "节点分配已保存"},
+  executor: {"title": "团队执行节点", "hint": "请先保存连接。分配将当前保存的主机、登录用户和凭据限定到本团队；连接变更后需重新批准。", "fingerprint": "SSH 主机指纹", "fingerprintHint": "通过可信渠道核对 SHA256 指纹，不接受未经核实的主机密钥。", "assignedElsewhere": "该 SSH 主机或指纹已保留给其他团队，请使用独立的执行节点", "assigned": "已分配", "unassigned": "未分配", "approve": "批准此节点", "revoke": "撤销分配", "error": "无法读取或保存节点分配。", "saved": "节点分配已保存"},
   previewTitle: "权限效果预览",
   previewHint: "选择成员、动作和可见资源。草稿结果不改变当前权限。",
   previewCheck: "检查权限",

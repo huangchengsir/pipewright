@@ -13,14 +13,17 @@ import (
 	"errors"
 	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/auth"
+	"github.com/huangchengsir/pipewright/internal/config"
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/kubernetes"
 	"github.com/huangchengsir/pipewright/internal/store"
 	"github.com/huangchengsir/pipewright/internal/storetest"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"github.com/huangchengsir/pipewright/internal/vault"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -293,5 +296,81 @@ func TestKubernetesJSONKeepsOpsLimit(t *testing.T) {
 func TestKubernetesMaintenanceErrorIsActionable(t *testing.T) {
 	if code, reason := k8sErrorCode(configstate.ErrMaintenance); code != 409 || reason != "kubernetes_in_use" {
 		t.Fatal(code, reason)
+	}
+}
+
+// The opt-in case accepts the same isolated service-account material used by
+// the live cluster probe. This exercises Pipewright's credential flow. Preview
+// only validates the configuration; it does not contact Kubernetes.
+func TestRealLegacyKubernetesCredential(t *testing.T) {
+	path := os.Getenv("PIPEWRIGHT_TEST_K8S_CREDENTIAL_JSON")
+	if path == "" {
+		t.Skip("isolated Kubernetes credential fixture not supplied")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal("cannot open isolated Kubernetes credential fixture")
+	}
+	defer file.Close()
+	var input kubernetes.CredentialInput
+	if json.NewDecoder(file).Decode(&input) != nil || input.Token == "" || input.CA == "" || !input.Enabled {
+		t.Fatal("invalid isolated Kubernetes credential fixture")
+	}
+	checkLegacyKubernetesCredential(t, input)
+}
+
+func TestLegacyKubernetesCredentialAfterReauthentication(t *testing.T) {
+	checkLegacyKubernetesCredential(t, newK8sHTTP(t).input)
+}
+
+func checkLegacyKubernetesCredential(t *testing.T, input kubernetes.CredentialInput) {
+	t.Helper()
+	platform := platformSetup(t)
+	db := platform.store.DB
+	mode, err := tenancy.NewRepository(db).ReconcileMode(context.Background(), config.MultiTenantMode{Explicit: true}, true)
+	if err != nil || mode.Enabled {
+		t.Fatal("expected single-administrator mode")
+	}
+	if _, err := db.Exec(`UPDATE sessions SET password_verified_at=NULL WHERE token=?`, platform.session.Token); err != nil {
+		t.Fatal("fixture session update failed")
+	}
+	legacy := tenancy.NewLegacyAuthenticator(platform.auth, tenancy.PinProcessMode(db, mode))
+	sealer := vault.New(db, testMasterKey())
+	service := kubernetes.New(db, sealer)
+	recorder := &k8sAudit{}
+	platform.handler = New(testWebFSAuth(), legacy, WithAccount(platform.auth),
+		WithKubernetes(service, nil), WithVault(sealer), WithAudit(k8sRecorder{k8sAudit: recorder}))
+	f := k8sHTTPFixture{session: platform.session, handler: platform.handler}
+	const base = "/api/kubernetes/credentials"
+	checkResponse := func(response *httptest.ResponseRecorder, expected int) {
+		t.Helper()
+		if response.Code != expected {
+			t.Fatalf("credential flow status: got %d, want %d", response.Code, expected)
+		}
+		if bytes.Contains(response.Body.Bytes(), []byte(input.Token)) ||
+			bytes.Contains(response.Body.Bytes(), []byte("BEGIN CERTIFICATE")) {
+			t.Fatal("secret material in response")
+		}
+	}
+	checkResponse(f.request("POST", base+"/preview", input, true, true), 403)
+	checkResponse(f.request("POST", "/api/account/reauth", map[string]string{"currentPassword": "testpass"}, true, true), 200)
+	checkResponse(f.request("POST", base+"/preview", input, true, true), 200)
+	response := f.request("POST", base, input, true, true)
+	checkResponse(response, 201)
+	var saved kubernetes.Credential
+	if json.Unmarshal(response.Body.Bytes(), &saved) != nil || saved.ID == "" || saved.Revision != 1 {
+		t.Fatal("missing saved credential metadata")
+	}
+	response = f.request("GET", base+"/"+saved.ID, nil, true, false)
+	checkResponse(response, 200)
+	var loaded kubernetes.Credential
+	if json.Unmarshal(response.Body.Bytes(), &loaded) != nil || loaded != saved {
+		t.Fatal("saved credential metadata changed on read")
+	}
+	for _, entry := range recorder.entries {
+		raw, _ := json.Marshal(entry)
+		if bytes.Contains(raw, []byte(input.Token)) || bytes.Contains(raw, []byte("BEGIN CERTIFICATE")) {
+			t.Fatal("secret material in audit")
+		}
 	}
 }

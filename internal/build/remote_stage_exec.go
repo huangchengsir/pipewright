@@ -115,7 +115,9 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 	}
 	defer func() { _ = os.RemoveAll(workspace) }()
 
+	endCheckout := run.MeasureTiming(ctx, rep, -1, run.TimingCheckout)
 	resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, workspace)
+	endCheckout()
 	if cerr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return run.ErrCanceled
@@ -184,7 +186,7 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 			return ErrBuildFailed
 		}
 		step.Env = appendSourceEnv(ctx, r, append(runParamsAsEnv(r.Trigger.Params), step.Env...))
-		if err := b.runScriptOnDriver(ctx, driver, onLine, step, remoteWS); err != nil {
+		if err := b.runScriptOnDriver(ctx, driver, onLine, step, remoteWS, rep); err != nil {
 			markRemoteOmissions(stage, rep, true)
 			return err
 		}
@@ -208,7 +210,7 @@ func markRemoteOmissions(stage pipeline.Stage, rep dagrun.StageReporter, failed 
 
 // runScriptOnDriver 用给定 driver(本地或远程)跑一条 script 步骤;remoteWS 为容器挂载的工作区(远程机上的路径)。
 // 与 runScriptStep 同语义(env 注入、workdir、多行 set -e 脚本、array 不拼 host shell),只是 driver 可注入。
-func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine func(stream, line string), step pipeline.PipelineStep, remoteWS string) error {
+func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine func(stream, line string), step pipeline.PipelineStep, remoteWS string, receiver any) error {
 	if err := tenancy.VerifyExecution(ctx); err != nil {
 		return err
 	}
@@ -228,14 +230,13 @@ func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine f
 	if err != nil {
 		return err
 	}
+	endScript := run.MeasureTiming(ctx, receiver, -1, run.TimingScript)
 	code, err := driver.RunToolchain(ctx, step.Image, remoteWS, workdir, env, cmd, step.Resource, opts, onLine)
-	if err != nil && code < 0 {
+	endScript()
+	if err != nil || code != 0 {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return run.ErrCanceled
 		}
-		return ErrBuildFailed
-	}
-	if code != 0 {
 		return ErrBuildFailed
 	}
 	return nil

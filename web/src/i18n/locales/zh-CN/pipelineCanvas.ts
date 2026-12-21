@@ -4,6 +4,7 @@ export default {
   addStageAria: '添加新阶段',
   addStage: '+ 添加阶段',
   viewYaml: '查看 YAML 源码',
+  saveBeforeCopyYaml: '保存画板后可复制 YAML。',
   pickerTitleChange: '更换任务类型',
   pickerTitleAdd: '添加任务',
   stageBuild: '构建',
@@ -106,5 +107,7 @@ export default {
   loading: '加载中…',
   customBadge: '自定义',
   savedCustomNode: '已保存的自定义节点',
+  linkReusableNode: "关联并保留配置",
+  reusableVersionUnavailable: "复用节点版本读取失败，请重试",
   currentBadge: '当前',
 }

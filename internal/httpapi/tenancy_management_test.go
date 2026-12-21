@@ -53,6 +53,25 @@ func TestTenantManagementHTTPReadAndWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "/api/access/teams/" + team.ID
+	empty := request(http.MethodPost, "/api/access/teams", `{"name":"Temporary"}`)
+	if empty.Code != http.StatusCreated {
+		t.Fatal(empty.Code, empty.Body.String())
+	}
+	var temporary tenancy.TeamView
+	if err := json.Unmarshal(empty.Body.Bytes(), &temporary); err != nil {
+		t.Fatal(err)
+	}
+	temporaryPath := "/api/access/teams/" + temporary.ID
+	preview := request(http.MethodGet, temporaryPath+"/deletion-preview", "")
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"canDelete":true`) {
+		t.Fatal(preview.Code, preview.Body.String())
+	}
+	if out := request(http.MethodDelete, temporaryPath, `{"confirmedName":"Temporary","expectedRevision":1}`); out.Code != http.StatusNoContent {
+		t.Fatal(out.Code, out.Body.String())
+	}
+	if out := request(http.MethodGet, temporaryPath+"/deletion-preview", ""); out.Code != http.StatusNotFound {
+		t.Fatal(out.Code, out.Body.String())
+	}
 	if out := request("GET", base+"/navigation", ""); out.Code != 200 || !strings.Contains(out.Body.String(), `"page.system"`) {
 		t.Fatal("navigation", out.Code, out.Body.String())
 	}

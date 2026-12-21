@@ -44,6 +44,7 @@ export interface TriggerConfig {
   authorizationState?: 'ready' | 'required'
   /** Read-only webhook endpoint URL, e.g. "/api/webhooks/<token>". */
   webhookUrl: string
+  githubWebhookUrl?: string
   /**
    * Masked display, e.g. "whsec_••••a91f".
    * Never contains plaintext.  Copy the full secret from SecretResetResult only.
@@ -70,6 +71,7 @@ export interface SaveTriggerInput {
 export interface SecretResetResult {
   authorizationState?: 'ready' | 'required'
   webhookUrl?: string
+  githubWebhookUrl?: string
   /** Full plaintext secret — one-time only, never stored client-side after display. */
   webhookSecret: string
   webhookSecretMasked: string

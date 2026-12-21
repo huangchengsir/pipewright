@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/store"
 	"regexp"
 	"strings"
@@ -241,7 +242,7 @@ func (s *Store) attempt(ctx context.Context, id string) (*Attempt, error) {
 	a := &Attempt{Targets: []Target{}}
 	var at int64
 	var body string
-	err := s.db.QueryRowContext(ctx, `SELECT id,created_at,source_json FROM deployment_attempts WHERE id=?`, id).Scan(&a.ID, &at, &body)
+	err := configstate.Queryer(ctx, s.db).QueryRowContext(ctx, `SELECT id,created_at,source_json FROM deployment_attempts WHERE id=?`, id).Scan(&a.ID, &at, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -266,7 +267,8 @@ func (s *Store) Get(ctx context.Context, id string) (*Attempt, error) {
 
 func (s *Store) GetTarget(ctx context.Context, id string) (*Target, error) {
 	var body, outcome string
-	err := s.db.QueryRowContext(ctx, `SELECT target_json,outcome FROM deployment_attempt_targets WHERE id=?`, id).Scan(&body, &outcome)
+	query := configstate.Queryer(ctx, s.db)
+	err := query.QueryRowContext(ctx, `SELECT target_json,outcome FROM deployment_attempt_targets WHERE id=?`, id).Scan(&body, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -279,7 +281,7 @@ func (s *Store) GetTarget(ctx context.Context, id string) (*Target, error) {
 	}
 	t.Outcome = outcome
 	t.Receipts = []Receipt{}
-	rows, err := s.db.QueryContext(ctx, `SELECT receipt_json FROM deployment_attempt_receipts WHERE target_id=? ORDER BY sequence`, id)
+	rows, err := query.QueryContext(ctx, `SELECT receipt_json FROM deployment_attempt_receipts WHERE target_id=? ORDER BY sequence`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +304,7 @@ func (s *Store) GetTarget(ctx context.Context, id string) (*Target, error) {
 }
 
 func (s *Store) targetQuery(ctx context.Context, q string, args ...any) ([]Target, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := configstate.Queryer(ctx, s.db).QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +346,7 @@ func (s *Store) ListByWorkload(ctx context.Context, key string, limit int) ([]Ta
 	return s.targetQuery(ctx, `SELECT id FROM deployment_attempt_targets WHERE workload_key=? ORDER BY created_at DESC,id DESC`+store.Limit(store.DialectOf(s.db), "?"), key, limit)
 }
 func (s *Store) ListByRun(ctx context.Context, runID string) ([]Attempt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM deployment_attempts WHERE run_id=? ORDER BY created_at DESC,id DESC`+store.Limit(store.DialectOf(s.db), "100"), runID)
+	rows, err := configstate.Queryer(ctx, s.db).QueryContext(ctx, `SELECT id FROM deployment_attempts WHERE run_id=? ORDER BY created_at DESC,id DESC`+store.Limit(store.DialectOf(s.db), "100"), runID)
 	if err != nil {
 		return nil, err
 	}

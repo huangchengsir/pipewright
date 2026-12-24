@@ -901,7 +901,8 @@ onMounted(initialize);
     </header>
     <div class="access-toolbar">
       <AppSelect
-                    portal
+        portal
+        min-width="min(10rem, 100%)"
         :model-value="teamId"
         :options="teamOptions"
         :aria-label="t('access.team')"
@@ -1729,6 +1730,8 @@ onMounted(initialize);
 }
 .access-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 18px;
   color: var(--color-text);
   font-size: 13px;
@@ -1759,11 +1762,18 @@ onMounted(initialize);
   line-height: 1.6;
 }
 .access-toolbar {
+  flex-wrap: wrap;
   justify-content: flex-start;
   padding-bottom: 4px;
 }
+.access-toolbar > .app-select {
+  flex: 1 1 12rem;
+}
 .access-tabs {
   display: flex;
+  flex: none;
+  max-width: 100%;
+  overflow-x: auto;
   gap: 4px;
   padding: 3px;
   background: var(--color-inset);
@@ -1771,6 +1781,8 @@ onMounted(initialize);
   border-radius: 8px;
 }
 .access-tabs button {
+  flex: none;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   padding: 7px 12px;
@@ -2179,15 +2191,14 @@ input[type="checkbox"] {
 }
 @media (max-width: 639px) {
   .access-heading,
-  .panel-heading,
-  .access-toolbar {
+  .panel-heading {
     flex-wrap: wrap;
   }
   .access-toolbar > .access-tabs {
     width: 100%;
   }
   .access-tabs button {
-    flex: 1;
+    flex: 1 0 auto;
   }
   .permission-grid {
     grid-template-columns: 1fr;

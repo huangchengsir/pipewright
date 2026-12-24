@@ -1,4 +1,11 @@
 export default {
+  environmentPurpose: "Environment purpose",
+  environmentPurposeHelp: "Only environments marked as test match test-only deployment grants. Changing the purpose affects existing grants.",
+  selectPurposeEnvironment: "Select a project environment",
+  saveEnvironmentPurpose: "Save purpose",
+  environmentPurposeSaved: "Environment purpose updated",
+  environmentWithProject: "{project} · {environment}",
+  environmentPurposeValues: {"test":"Test","production":"Production","other":"Other"},
   executor: {"title": "Team execution node", "hint": "Save this connection first. Assignment binds the saved host, login and credential to this team. A changed connection needs approval again.", "fingerprint": "SSH host fingerprint", "fingerprintHint": "Obtain the SHA256 fingerprint through a trusted channel. Never accept an unverified key.", "assignedElsewhere": "This SSH host or fingerprint is reserved by another team. Use a dedicated execution node.", "assigned": "Assigned", "unassigned": "Not assigned", "approve": "Approve this node", "revoke": "Revoke assignment", "error": "Unable to load or save the assignment.", "saved": "Assignment saved"},
   previewTitle: "Access preview",
   previewHint: "Choose a member, action and visible resource. Draft results do not change current access.",

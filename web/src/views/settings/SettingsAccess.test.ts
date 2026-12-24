@@ -5,6 +5,7 @@ import { useSessionStore } from "../../stores/session";
 import { setLocale } from "../../i18n";
 import { access, type Role } from "../../api/access";
 import SettingsAccess from "./SettingsAccess.vue";
+import AppSelect from "../../components/ui/AppSelect.vue";
 vi.mock("vue-router", () => ({ onBeforeRouteLeave: vi.fn() }));
 vi.mock("../../api/access", () => ({
   access: Object.fromEntries(
@@ -16,6 +17,7 @@ vi.mock("../../api/access", () => ({
       "roles",
       "members",
       "choices",
+      "setEnvironmentPurpose",
       "capabilities",
       "createUser",
       "saveRole",
@@ -132,6 +134,77 @@ afterEach(() => {
   setLocale("zh-CN");
 });
 describe("team access product interactions", () => {
+  it("saves the purpose of an exact project environment and updates its displayed value", async () => {
+    vi.mocked(access.choices).mockResolvedValue({
+      projects: [{ id: "a", name: "项目甲" }, { id: "b", name: "项目乙" }],
+      environments: [
+        { id: "a-stage", name: "stage", projectId: "a", purpose: "test" },
+        { id: "b-stage", name: "stage", projectId: "b", purpose: "other" },
+      ],
+    });
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('button[aria-pressed="false"]').trigger("click");
+    const panel = wrapper.get("details.environment-purpose");
+    const selects = panel.findAllComponents(AppSelect);
+    expect(selects[0]!.props("options")).toEqual([
+      { value: "a-stage", label: "项目甲 · stage" }, { value: "b-stage", label: "项目乙 · stage" },
+    ]);
+    selects[0]!.vm.$emit("update:modelValue", "b-stage");
+    await flushPromises();
+    expect(selects[1]!.props("modelValue")).toBe("other");
+    selects[1]!.vm.$emit("update:modelValue", "test");
+    await flushPromises();
+    await panel.get(".environment-purpose-controls > button:last-child").trigger("click");
+    await flushPromises();
+    expect(vi.mocked(access.setEnvironmentPurpose)).toHaveBeenCalledExactlyOnceWith("team", "b-stage", "test");
+    expect(panel.get(".environment-purpose-controls > button:last-child").attributes("disabled")).toBeDefined();
+  });
+
+  it("does not apply a rejected purpose change", async () => {
+    vi.mocked(access.setEnvironmentPurpose).mockRejectedValueOnce(new Error("denied"));
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('button[aria-pressed="false"]').trigger("click");
+    const panel = wrapper.get("details.environment-purpose");
+    const [env, purpose] = panel.findAllComponents(AppSelect);
+    env!.vm.$emit("update:modelValue", "prod");
+    await flushPromises();
+    purpose!.vm.$emit("update:modelValue", "test");
+    await flushPromises();
+    await panel.get("button.app-btn").trigger("click");
+    await flushPromises();
+    expect(access.setEnvironmentPurpose).toHaveBeenCalledWith("team", "prod", "test");
+    expect(wrapper.get('[role="alert"]').text()).not.toContain("denied");
+    env!.vm.$emit("update:modelValue", "test");
+    await flushPromises();
+    env!.vm.$emit("update:modelValue", "prod");
+    await flushPromises();
+    expect(purpose!.props("modelValue")).toBe("production");
+  });
+
+  it("sends only the purpose to the exact team and environment API", async () => {
+    const { http } = await import("../../api/http");
+    const real = await vi.importActual<typeof import("../../api/access")>("../../api/access");
+    const put = vi.spyOn(http, "put").mockResolvedValue(undefined);
+    try {
+      await real.access.setEnvironmentPurpose("T A", "env+1", "test");
+      expect(put).toHaveBeenCalledExactlyOnceWith(
+        "/api/access/teams/T%20A/environments/env%2B1/purpose", { purpose: "test" },
+      );
+    } finally {
+      put.mockRestore();
+    }
+  });
+
+  it("does not expose environment classification to a team member", async () => {
+    const wrapper = render(false);
+    await flushPromises();
+    await wrapper.get('button[aria-pressed="false"]').trigger("click");
+    expect(wrapper.find("details.environment-purpose").exists()).toBe(false);
+    expect(access.setEnvironmentPurpose).not.toHaveBeenCalled();
+  });
+
   it("loads a role-only manager without requesting inaccessible member data and permits selected-row editing", async () => {
     vi.mocked(access.capabilities).mockResolvedValue({
       "role.read": true,
@@ -272,7 +345,7 @@ describe("team access product interactions", () => {
     await projectLabel.get("input").setValue(true);
     const environmentLabel = dialog
       .findAll("label")
-      .find((item) => item.text() === "测试 A")!;
+      .find((item) => item.text() === "项目 A · 测试 A")!;
     await environmentLabel.get("input").setValue(true);
     expect(dialog.text()).not.toContain("生产 A");
     (dialog.get("button[type=submit]").element as HTMLButtonElement).click();

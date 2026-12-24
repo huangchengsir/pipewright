@@ -1,4 +1,11 @@
 export default {
+  environmentPurpose: "Usage de l’environnement",
+  environmentPurposeHelp: "Seuls les environnements de test correspondent aux autorisations de déploiement limitées aux tests. Modifier cet usage affecte les autorisations existantes.",
+  selectPurposeEnvironment: "Choisir un environnement de projet",
+  saveEnvironmentPurpose: "Enregistrer l’usage",
+  environmentPurposeSaved: "Usage de l’environnement mis à jour",
+  environmentWithProject: "{project} · {environment}",
+  environmentPurposeValues: {"test":"Test","production":"Production","other":"Autre"},
   executor: {"title": "Nœud d’exécution de l’équipe", "hint": "Enregistrez la connexion. L’hôte, le compte et les identifiants enregistrés sont réservés à cette équipe. Une modification exige une nouvelle approbation.", "fingerprint": "Empreinte de l’hôte SSH", "fingerprintHint": "Vérifiez l’empreinte SHA256 par un canal fiable. Ne validez pas une clé non vérifiée.", "assignedElsewhere": "Cet hôte SSH ou cette empreinte est réservé à une autre équipe. Utilisez un nœud d’exécution dédié.", "assigned": "Attribué", "unassigned": "Non attribué", "approve": "Approuver ce nœud", "revoke": "Révoquer l’attribution", "error": "Impossible de charger ou enregistrer l’attribution.", "saved": "Attribution enregistrée"},
   previewTitle: "Aperçu des droits",
   previewHint: "Choisissez un membre, une action et une ressource visible. Le brouillon ne modifie pas les droits actuels.",

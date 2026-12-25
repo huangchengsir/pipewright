@@ -61,6 +61,8 @@ class FakeClient:
     def read(self, url, limit=mirror.MAX_JSON, **kwargs):
         self.reads.append(url)
         name = url.rsplit("/", 1)[-1]
+        if "gitee.com" in url and name not in self.remote and kwargs.get("missing"):
+            return None
         raw = self.originals[name] if "github.com" in url else self.remote[name]
         if "gitee.com" in url and name == self.bad_readback:
             return b"corrupted remote bytes"
@@ -71,14 +73,14 @@ class FakeClient:
     def authenticated_login(self, token):
         return "fixture-user"
 
-    def form(self, url, fields, token, method="POST", file=None):
-        self.writes.append((method, url, fields.copy(), file[0] if file else None))
-        if file:
-            name, raw = file
-            if name == self.fail_upload:
-                raise mirror.SyncError("uncertain write")
-            self.remote[name] = raw
-            return {"name": name, "id": len(self.remote)}
+    def upload_attachment(self, url, token, name, payload, *, retry=False):
+        self.writes.append(("POST", url, {}, name))
+        if name == self.fail_upload:
+            raise mirror.UploadError("uncertain write")
+        self.remote[name] = payload
+
+    def form(self, url, fields, token, method="POST"):
+        self.writes.append((method, url, fields.copy(), None))
         if method == "PATCH":
             self.gitee["prerelease"] = False
             result = self.gitee.copy()
@@ -102,7 +104,9 @@ class SyncTests(unittest.TestCase):
         def verify_tag(*args, **kwargs):
             if client.gitee_commit != kwargs["commit"]:
                 raise mirror.SyncError("Gitee tag commit differs")
-        with tempfile.TemporaryDirectory() as temp, patch.object(mirror, "ensure_gitee_tag", side_effect=verify_tag):
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(mirror, "ensure_gitee_tag", side_effect=verify_tag),
+              patch.object(mirror.time, "sleep")):
             return mirror.synchronize(client, github_repo="official/pipewright", gitee_repo="mirror/pipewright",
                 tag=TAG, directory=temp, token="fixture-token", **kwargs)
 
@@ -122,6 +126,26 @@ class SyncTests(unittest.TestCase):
         client = FakeClient(); client.complete()
         self.assertEqual(self.run_sync(client)["result"], "already_identical")
         self.assertEqual(client.writes, [])
+
+    def test_existing_marker_with_different_json_formatting_is_read_only(self):
+        client = FakeClient()
+        client.complete()
+        marker = json.loads(client.remote[mirror.MARKER])
+        client.remote[mirror.MARKER] = json.dumps(dict(reversed(list(marker.items()))), indent=2).encode()
+        self.assertEqual(self.run_sync(client)["result"], "already_identical")
+        self.assertEqual(client.writes, [])
+
+    def test_existing_marker_with_changed_contents_or_duplicate_fields_is_rejected(self):
+        for corrupt in (b'{"schemaVersion":1,"schemaVersion":1}',
+                        b'{"schemaVersion":true}',
+                        b'{"schemaVersion":1,"tag":"v2.0.0"}'):
+            with self.subTest(corrupt=corrupt):
+                client = FakeClient()
+                client.complete()
+                client.remote[mirror.MARKER] = corrupt
+                with self.assertRaises(mirror.SyncError):
+                    self.run_sync(client)
+                self.assertEqual(client.writes, [])
 
     def test_partial_staging_resumes_only_missing(self):
         client = FakeClient(); client.complete(published=False)
@@ -188,6 +212,79 @@ class SyncTests(unittest.TestCase):
         self.assertNotIn(mirror.MARKER, client.remote)
         self.assertFalse(any(w[0] == "PATCH" for w in client.writes))
 
+    def test_confirmed_no_body_is_retried_once_after_checking_remote(self):
+        class DisconnectedBeforeBody(FakeClient):
+            def upload_attachment(self, url, token, name, payload, *, retry=False):
+                if name == first and not retry:
+                    self.writes.append(("POST", url, {}, name))
+                    self.reads.clear()
+                    raise mirror.UploadError("no body sent", retry_without_body=True)
+                if name == first:
+                    self.listed_before_retry = any("/attach_files?" in read for read in self.reads)
+                return super().upload_attachment(url, token, name, payload, retry=retry)
+        first = mirror.names(TAG)[0]
+        client = DisconnectedBeforeBody()
+        self.assertEqual(self.run_sync(client)["result"], "published")
+        self.assertTrue(client.listed_before_retry)
+        self.assertEqual(sum(w[3] == first for w in client.writes), 2)
+
+    def test_retry_stops_after_second_no_body_failure(self):
+        class Unreachable(FakeClient):
+            def upload_attachment(self, url, token, name, payload, *, retry=False):
+                self.writes.append(("POST", url, {}, name))
+                raise mirror.UploadError("no body sent", retry_without_body=True)
+        client = Unreachable()
+        with self.assertRaisesRegex(mirror.SyncError, "release remains a prerelease"):
+            self.run_sync(client)
+        self.assertEqual([w[3] for w in client.writes if w[3]], [mirror.names(TAG)[0]] * 2)
+        self.assertTrue(client.gitee["prerelease"])
+
+    def test_no_retry_when_reconciliation_cannot_read_listing(self):
+        class NoReadback(FakeClient):
+            def upload_attachment(self, url, token, name, payload, *, retry=False):
+                self.writes.append(("POST", url, {}, name))
+                raise mirror.UploadError("no body sent", retry_without_body=True)
+
+            def get_json(self, url, missing=False):
+                if self.writes and self.writes[-1][3] is not None and "/attach_files?" in url:
+                    raise mirror.ReadUnavailable("temporary read outage")
+                return super().get_json(url, missing=missing)
+        client = NoReadback()
+        with self.assertRaisesRegex(mirror.SyncError, "readback is unavailable"):
+            self.run_sync(client)
+        self.assertEqual([w[3] for w in client.writes if w[3]], [mirror.names(TAG)[0]])
+        self.assertTrue(client.gitee["prerelease"])
+
+    def test_success_waits_for_public_attachment_download_visibility(self):
+        class DelayedDownload(FakeClient):
+            pending = 2
+
+            def read(self, url, *args, **kwargs):
+                if "gitee.com" in url and url.endswith(first) and self.pending:
+                    self.pending -= 1
+                    if self.pending:
+                        raise mirror.ReadUnavailable("temporary read outage")
+                    return None
+                return super().read(url, *args, **kwargs)
+        first = mirror.names(TAG)[0]
+        client = DelayedDownload()
+        self.assertEqual(self.run_sync(client)["result"], "published")
+        self.assertEqual(client.pending, 0)
+        self.assertEqual(sum(w[3] == first for w in client.writes), 1)
+
+    def test_attachment_replaced_before_publication_stays_prerelease(self):
+        class ChangedAfterVerification(FakeClient):
+            def get_json(self, url, missing=False):
+                items = super().get_json(url, missing=missing)
+                if "/attach_files?" in url and mirror.MARKER in self.remote:
+                    items[0]["id"] += 1000
+                return items
+        client = ChangedAfterVerification()
+        with self.assertRaisesRegex(mirror.SyncError, "attachments changed"):
+            self.run_sync(client)
+        self.assertTrue(client.gitee["prerelease"])
+        self.assertFalse(any(w[0] == "PATCH" for w in client.writes))
+
     def test_readback_failure_blocks_marker_and_publication(self):
         client = FakeClient(); client.bad_readback = mirror.names(TAG)[0]
         with self.assertRaises(mirror.SyncError): self.run_sync(client)
@@ -225,7 +322,7 @@ class SyncTests(unittest.TestCase):
             handler.redirect_request(urllib.request.Request("https://gitee.com/api/v5/upload", data=b"secret", method="POST"),
                 None, 307, "", {}, "https://foruda.gitee.com/file")
 
-    def test_form_keeps_token_in_body_and_does_not_follow_write_redirect(self):
+    def test_form_keeps_token_in_body(self):
         class Reply(io.BytesIO):
             status = 201
         class Opener:
@@ -237,14 +334,11 @@ class SyncTests(unittest.TestCase):
         with patch("urllib.request.build_opener", return_value=opener):
             client = mirror.Client()
             client.form("https://gitee.com/api/v5/repos/official/pipewright/releases", {"name": "fixture"}, "fixture-secret")
-            client.form("https://gitee.com/api/v5/repos/official/pipewright/releases/7/attach_files", {}, "fixture-secret", file=("checksums.txt", b"checksums"))
-        self.assertEqual(len(opener.calls), 2)
+        self.assertEqual(len(opener.calls), 1)
         for req in opener.calls:
             self.assertNotIn("fixture-secret", req.full_url)
             self.assertIn(b"fixture-secret", req.data)
             self.assertEqual(req.get_method(), "POST")
-        self.assertIn("multipart/form-data", opener.calls[1].get_header("Content-type"))
-        self.assertIn(b'filename="checksums.txt"', opener.calls[1].data)
 
     def test_gitee_profile_uses_bearer_header_without_url_token(self):
         class Reply(io.BytesIO): status = 200
@@ -276,50 +370,44 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(mirror.SyncError): mirror.parse_json(b'{"schemaVersion":1,"schemaVersion":2}')
 
 
-    def test_accepted_upload_lost_response_resumes_without_duplicate(self):
+    def test_accepted_upload_lost_response_continues_in_same_run_without_duplicate(self):
         class AcceptedThenDisconnected(FakeClient):
             disconnect = True
-            def form(self, url, fields, token, method="POST", file=None):
-                result = super().form(url, fields, token, method, file)
-                if file and self.disconnect:
+            def upload_attachment(self, url, token, name, payload, *, retry=False):
+                super().upload_attachment(url, token, name, payload, retry=retry)
+                if self.disconnect:
                     self.disconnect = False
-                    raise mirror.SyncError("write outcome uncertain")
-                return result
+                    raise mirror.UploadError("write outcome uncertain")
         client = AcceptedThenDisconnected()
-        with self.assertRaises(mirror.SyncError): self.run_sync(client)
-        first = mirror.names(TAG)[0]
-        self.assertEqual(list(client.remote), [first])
-        self.assertEqual(len(client.writes), 2)  # create staging + one upload
-        self.assertFalse(any(w[0] == "PATCH" for w in client.writes))
-        client.writes.clear()
         result = self.run_sync(client)
         self.assertEqual(result["result"], "published")
         self.assertEqual([w[3] for w in client.writes if w[3]],
-                         mirror.names(TAG)[1:] + ["checksums.txt", mirror.MARKER])
+                         mirror.names(TAG) + ["checksums.txt", mirror.MARKER])
+        client.writes.clear()
+        self.assertEqual(self.run_sync(client)["result"], "already_identical")
+        self.assertEqual(client.writes, [])
 
     def test_accepted_but_different_upload_is_not_replaced(self):
         class AcceptedDifferent(FakeClient):
-            def form(self, url, fields, token, method="POST", file=None):
-                result = super().form(url, fields, token, method, file)
-                if file:
-                    self.remote[file[0]] = b"different accepted bytes"
-                    raise mirror.SyncError("write outcome uncertain")
-                return result
+            def upload_attachment(self, url, token, name, payload, *, retry=False):
+                super().upload_attachment(url, token, name, payload, retry=retry)
+                self.remote[name] = b"different accepted bytes"
+                raise mirror.UploadError("write outcome uncertain")
         client = AcceptedDifferent()
         with self.assertRaises(mirror.SyncError): self.run_sync(client)
         client.writes.clear()
         with self.assertRaises(mirror.SyncError): self.run_sync(client)
         self.assertEqual(client.writes, [])
 
-    def test_accepted_final_patch_lost_response_next_run_is_read_only(self):
+    def test_accepted_final_patch_lost_response_is_reconciled_without_second_patch(self):
         class PublishedThenDisconnected(FakeClient):
-            def form(self, url, fields, token, method="POST", file=None):
-                result = super().form(url, fields, token, method, file)
+            def form(self, url, fields, token, method="POST"):
+                result = super().form(url, fields, token, method)
                 if method == "PATCH":
                     raise mirror.SyncError("write outcome uncertain")
                 return result
         client = PublishedThenDisconnected()
-        with self.assertRaises(mirror.SyncError): self.run_sync(client)
+        self.assertEqual(self.run_sync(client)["result"], "published")
         self.assertFalse(client.gitee["prerelease"])
         self.assertIn(mirror.MARKER, client.remote)
         self.assertEqual(sum(w[0] == "PATCH" for w in client.writes), 1)
@@ -464,7 +552,6 @@ class TransportDiagnosticsTests(unittest.TestCase):
             ("https://gitee.com/api/v5/repos/a/b/releases/1", "POST", 30, "gitee_release_api"),
             ("https://gitee.com/api/v5/repos/a/b/releases/1", "PATCH", 30, "gitee_release_api"),
             ("https://gitee.com/api/v5/repos/a/b/releases/1/attach_files", "GET", 30, "gitee_attachment_api"),
-            ("https://gitee.com/api/v5/repos/a/b/releases/1/attach_files", "POST", 180, "gitee_attachment_api"),
             ("https://github.com/a/b/releases/download/v2.2.0/archive.tar.gz", "GET", 180, "github_artifact"),
             ("https://gitee.com/a/b/releases/download/v2.2.0/archive.tar.gz", "GET", 180, "gitee_artifact"),
         ]
@@ -572,6 +659,78 @@ class TransportDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("fixture-sensitive", stderr.getvalue() + str(raised.exception))
         self.assertIn("uncertain", str(raised.exception))
         self.assertEqual(json.loads(stderr.getvalue().splitlines()[-1])["error"], "validation")
+
+
+class AttachmentTransportTests(unittest.TestCase):
+    url = "https://gitee.com/api/v5/repos/mirror/pipewright/releases/7/attach_files"
+
+    def test_curl_puts_multipart_secret_only_in_stdin_and_uses_a_bounded_budget(self):
+        response = subprocess.CompletedProcess([], 0, b"201 740\n", b"fixture-sensitive remote detail")
+        stderr = io.StringIO()
+        with (patch.object(subprocess, "run", return_value=response) as run,
+              patch.dict(os.environ, {"GITEE_RELEASE_TOKEN": "fixture-sensitive", "SSLKEYLOGFILE": "ignored"}),
+              redirect_stderr(stderr)):
+            mirror.Client().upload_attachment(self.url, "fixture-sensitive", "checksums.txt", b"original", retry=True)
+        args, kwargs = run.call_args
+        command = args[0]
+        self.assertEqual(command[:2], ["curl", "--disable"])
+        self.assertEqual(command[-2:], ["--url", self.url])
+        self.assertEqual(command[command.index("--max-time") + 1], str(mirror.UPLOAD_TIMEOUT_SECONDS))
+        self.assertIn("--http1.1", command)
+        self.assertNotIn("--location", command)
+        self.assertNotIn("--retry", command)
+        self.assertNotIn("fixture-sensitive", " ".join(command))
+        self.assertNotIn("fixture-sensitive", stderr.getvalue())
+        self.assertNotIn("GITEE_RELEASE_TOKEN", kwargs["env"])
+        self.assertNotIn("SSLKEYLOGFILE", kwargs["env"])
+        self.assertFalse(kwargs["shell"])
+        self.assertIn(b'filename="checksums.txt"\r\n', kwargs["input"])
+        self.assertIn(b"\r\n\r\nfixture-sensitive\r\n", kwargs["input"])
+        self.assertIn(b"\r\n\r\noriginal\r\n", kwargs["input"])
+
+    def test_only_zero_body_transient_uploads_are_retryable(self):
+        for exit_code, metrics, retryable in (
+            (7, b"000 0\n", True),
+            (28, b"000 0\n", True),
+            (0, b"503 0\n", True),
+            (28, b"000 1\n", False),
+            (52, b"100 24000000\n", False),
+            (0, b"504 1000\n", False),
+            (60, b"000 0\n", False),
+            (28, b"", False),
+        ):
+            with self.subTest(exit_code=exit_code, metrics=metrics):
+                response = subprocess.CompletedProcess([], exit_code, metrics, b"fixture-sensitive")
+                stderr = io.StringIO()
+                with patch.object(subprocess, "run", return_value=response), redirect_stderr(stderr):
+                    with self.assertRaises(mirror.UploadError) as raised:
+                        mirror.Client().upload_attachment(self.url, "fixture-sensitive", "checksums.txt", b"original")
+                self.assertEqual(raised.exception.retry_without_body, retryable)
+                self.assertNotIn("fixture-sensitive", str(raised.exception) + stderr.getvalue())
+
+    def test_definitive_rejections_are_reported_without_retry(self):
+        for status in (302, 401, 403, 413, 422, 507):
+            with self.subTest(status=status):
+                response = subprocess.CompletedProcess([], 0, f"{status} 0\n".encode(), b"fixture-sensitive")
+                with patch.object(subprocess, "run", return_value=response), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(mirror.SyncError) as raised:
+                        mirror.Client().upload_attachment(self.url, "fixture-sensitive", "checksums.txt", b"original")
+                self.assertNotIsInstance(raised.exception, mirror.UploadError)
+                self.assertIn(f"HTTP {status}", str(raised.exception))
+
+    def test_curl_timeout_without_metrics_has_an_uncertain_outcome(self):
+        with (patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["curl"], 310)),
+              redirect_stderr(io.StringIO())):
+            with self.assertRaises(mirror.UploadError) as raised:
+                mirror.Client().upload_attachment(self.url, "fixture-sensitive", "checksums.txt", b"original")
+        self.assertFalse(raised.exception.retry_without_body)
+
+    def test_upload_only_targets_the_exact_gitee_api_endpoint(self):
+        with patch.object(subprocess, "run") as run:
+            for url in (self.url + "?token=x", self.url.replace("gitee.com", "example.com"), self.url.replace("mirror", "..")):
+                with self.assertRaises(mirror.SyncError):
+                    mirror.Client().upload_attachment(url, "fixture-sensitive", "checksums.txt", b"original")
+        run.assert_not_called()
 
 
 if __name__ == "__main__": unittest.main()

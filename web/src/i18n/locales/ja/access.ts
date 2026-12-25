@@ -1,4 +1,11 @@
 export default {
+  environmentPurpose: "環境の用途",
+  environmentPurposeHelp: "テストに分類された環境だけがテスト限定のデプロイ権限の対象になります。用途を変更すると既存の権限に影響します。",
+  selectPurposeEnvironment: "プロジェクト環境を選択",
+  saveEnvironmentPurpose: "用途を保存",
+  environmentPurposeSaved: "環境の用途を更新しました",
+  environmentWithProject: "{project} · {environment}",
+  environmentPurposeValues: {"test":"テスト","production":"本番","other":"その他"},
   executor: {"title": "チーム実行ノード", "hint": "接続を先に保存してください。保存されたホスト、ユーザー、認証情報をこのチームに限定します。接続変更後は再承認が必要です。", "fingerprint": "SSH ホスト指紋", "fingerprintHint": "信頼できる経路で SHA256 指紋を確認してください。未確認の鍵は承認しないでください。", "assignedElsewhere": "この SSH ホストまたは指紋は他のチームに予約されています。専用の実行ノードを使用してください。", "assigned": "割り当て済み", "unassigned": "未割り当て", "approve": "このノードを承認", "revoke": "割り当てを解除", "error": "割り当ての読み込みまたは保存に失敗しました。", "saved": "割り当てを保存しました"},
   previewTitle: "権限プレビュー",
   previewHint: "メンバー、操作、表示可能なリソースを選択します。下書きは現在の権限を変更しません。",

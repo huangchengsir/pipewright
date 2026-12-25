@@ -25,6 +25,7 @@ import {
   type Binding,
   type Choices,
   type Choice,
+  type EnvironmentPurpose,
   type InitialCredential,
   type Member,
   type Role,
@@ -242,7 +243,7 @@ const previewResources = computed(() => {
           );
   return resources.map((resource) => ({
     value: resource.id,
-    label: resource.name,
+    label: action?.resourceKind === "environment" ? environmentLabel(resource) : resource.name,
   }));
 });
 let previewSequence = 0;
@@ -334,6 +335,70 @@ function pageName(page: string): string {
 function actionName(action: string): string {
   return t(`access.actions.${action.replaceAll(".", "_")}`);
 }
+function environmentLabel(environment: Choice): string {
+  if (!environment.projectId) return environment.name;
+  const project = choices.value.projects.find((item) => item.id === environment.projectId);
+  return t("access.environmentWithProject", {
+    project: project?.name ?? environment.projectId,
+    environment: environment.name,
+  });
+}
+
+const purposeEnvironmentId = ref("");
+const purposeValue = ref("");
+const environmentPurposes: readonly EnvironmentPurpose[] = ["test", "production", "other"];
+const environmentPurposeOptions = computed(() =>
+  environmentPurposes.map((value) => ({ value, label: t("access.environmentPurposeValues." + value) })),
+);
+const purposeEnvironment = computed(() =>
+  choices.value.environments.find((environment) => environment.id === purposeEnvironmentId.value),
+);
+const canSetPurpose = computed(() =>
+  isAdmin.value && capabilities.value["choices.read"] === true && !!teamId.value,
+);
+const purposeEnvironmentOptions = computed(() =>
+  choices.value.environments.map((environment) => ({
+    value: environment.id,
+    label: environmentLabel(environment),
+  })),
+);
+
+watch([teamId, identityKey], () => {
+  purposeEnvironmentId.value = "";
+  purposeValue.value = "";
+}, { flush: "sync" });
+watch(purposeEnvironment, (environment) => {
+  purposeValue.value = environment?.purpose ?? "";
+});
+
+async function saveEnvironmentPurpose(): Promise<void> {
+  const generation = identityGeneration;
+  const team = teamId.value;
+  const environment = purposeEnvironment.value;
+  const purpose = environmentPurposes.find((value) => value === purposeValue.value);
+  if (!canSetPurpose.value || !currentIdentity(generation) || busy.value || loading.value ||
+      !environment || !purpose || purpose === environment.purpose) return;
+  const current = () => currentIdentity(generation) && teamId.value === team;
+  busy.value = true;
+  error.value = "";
+  try {
+    await access.setEnvironmentPurpose(team, environment.id, purpose);
+    if (!current()) return;
+    choices.value.environments = choices.value.environments.map((item) =>
+      item.id === environment.id ? { ...item, purpose } : item,
+    );
+    permissionStore.invalidate();
+    previewSequence++;
+    previewResult.value = null;
+    previewError.value = "";
+    toast.success(t("access.environmentPurposeSaved"));
+  } catch (err) {
+    if (current()) error.value = problem(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
 function problem(err: unknown): string {
   const code = err instanceof HttpError ? err.apiError?.code : "";
   return code && te(`access.errors.${code}`)
@@ -836,7 +901,8 @@ onMounted(initialize);
     </header>
     <div class="access-toolbar">
       <AppSelect
-                    portal
+        portal
+        min-width="min(10rem, 100%)"
         :model-value="teamId"
         :options="teamOptions"
         :aria-label="t('access.team')"
@@ -879,6 +945,34 @@ onMounted(initialize);
     </p>
     <p v-else-if="!teamId" class="access-empty">{{ t("access.noTeams") }}</p>
     <template v-else>
+      <details v-if="tab === 'roles' && canSetPurpose" class="access-panel environment-purpose">
+        <summary>{{ t("access.environmentPurpose") }}</summary>
+        <p>{{ t("access.environmentPurposeHelp") }}</p>
+        <div class="environment-purpose-controls">
+          <AppSelect
+            v-model="purposeEnvironmentId"
+            :options="purposeEnvironmentOptions"
+            min-width="0"
+            :aria-label="t('access.selectPurposeEnvironment')"
+            :placeholder="t('access.selectPurposeEnvironment')"
+            :disabled="busy"
+            searchable
+            portal
+          />
+          <AppSelect
+            v-model="purposeValue"
+            :options="environmentPurposeOptions"
+            min-width="0"
+            :aria-label="t('access.environmentPurpose')"
+            :disabled="!purposeEnvironment || busy"
+            portal
+          />
+          <AppButton
+            :disabled="!purposeEnvironment || !purposeValue || purposeValue === purposeEnvironment.purpose || busy"
+            @click="saveEnvironmentPurpose"
+          >{{ t("access.saveEnvironmentPurpose") }}</AppButton>
+        </div>
+      </details>
       <section v-if="tab !== 'roles'" class="access-panel">
         <header class="panel-heading">
           <div>
@@ -1268,7 +1362,7 @@ onMounted(initialize);
                               ($event.target as HTMLInputElement).checked,
                             )
                           "
-                        />{{ env.name }}</label
+                        />{{ environmentLabel(env) }}</label
                       >
                     </div>
                     <small>{{ t("access.environmentHint") }}</small>
@@ -1543,7 +1637,7 @@ onMounted(initialize);
                             ($event.target as HTMLInputElement).checked,
                           )
                         "
-                      />{{ env.name }}</label
+                      />{{ environmentLabel(env) }}</label
                     ><small v-if="!bindingEnvironments(binding).length">{{
                       t("access.noTestEnvironments")
                     }}</small
@@ -1611,8 +1705,33 @@ onMounted(initialize);
   </section>
 </template>
 <style scoped>
+.environment-purpose {
+  padding: 12px 18px;
+}
+.environment-purpose summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.environment-purpose p {
+  margin: 6px 0 12px;
+  font-size: 12px;
+  color: var(--color-dim);
+}
+.environment-purpose-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+}
+@media (max-width: 680px) {
+  .environment-purpose-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .access-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 18px;
   color: var(--color-text);
   font-size: 13px;
@@ -1643,11 +1762,18 @@ onMounted(initialize);
   line-height: 1.6;
 }
 .access-toolbar {
+  flex-wrap: wrap;
   justify-content: flex-start;
   padding-bottom: 4px;
 }
+.access-toolbar > .app-select {
+  flex: 1 1 12rem;
+}
 .access-tabs {
   display: flex;
+  flex: none;
+  max-width: 100%;
+  overflow-x: auto;
   gap: 4px;
   padding: 3px;
   background: var(--color-inset);
@@ -1655,6 +1781,8 @@ onMounted(initialize);
   border-radius: 8px;
 }
 .access-tabs button {
+  flex: none;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   padding: 7px 12px;
@@ -2063,15 +2191,14 @@ input[type="checkbox"] {
 }
 @media (max-width: 639px) {
   .access-heading,
-  .panel-heading,
-  .access-toolbar {
+  .panel-heading {
     flex-wrap: wrap;
   }
   .access-toolbar > .access-tabs {
     width: 100%;
   }
   .access-tabs button {
-    flex: 1;
+    flex: 1 0 auto;
   }
   .permission-grid {
     grid-template-columns: 1fr;

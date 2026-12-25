@@ -24,7 +24,14 @@ func TestDecisionCannotRelabelStoredEnvironment(t *testing.T) {
 		}
 	}
 	scope := authz.Scope{Kind: authz.ScopeTeam, EnvironmentPolicy: "test"}
-	role, err := r.SaveRole(ctx, admin, team, "", RoleInput{Name: "Test rollback", Pages: []string{"page.environments"}, Grants: []authz.Grant{{Action: "environment.read", Scope: scope}, {Action: "release.rollback", Scope: scope}}})
+	role, err := r.SaveRole(ctx, admin, team, "", RoleInput{
+		Name: "Test release", Pages: []string{"page.environments", "page.runs"},
+		Grants: []authz.Grant{
+			{Action: "environment.read", Scope: scope},
+			{Action: "release.rollback", Scope: scope},
+			{Action: "deployment.execute", Scope: scope},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,4 +57,23 @@ func TestDecisionCannotRelabelStoredEnvironment(t *testing.T) {
 	if result.Allowed[2] {
 		t.Fatalf("stored production environment relabeled by presentation query: %v", result.Allowed)
 	}
+
+	t.Run("admin purpose changes affect only the selected environment", func(t *testing.T) {
+		queries := []DecisionQuery{
+			{Action: "deployment.execute", ResourceID: "test-env", EnvironmentID: "test-env"},
+			{Action: "deployment.execute", ResourceID: "prod-env", EnvironmentID: "prod-env"},
+		}
+		for _, purpose := range []string{"other", "test", "production", "test"} {
+			if err := r.SetEnvironmentPurpose(ctx, admin, team, "test-env", purpose); err != nil {
+				t.Fatal(err)
+			}
+			next, err := r.Decisions(ctx, session.Actor, team, queries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next.Allowed[0] != (purpose == "test") || next.Allowed[1] {
+				t.Fatalf("unexpected member decisions after setting %s: %v", purpose, next.Allowed)
+			}
+		}
+	})
 }

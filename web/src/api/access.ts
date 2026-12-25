@@ -84,6 +84,7 @@ export interface InitialCredential {
   temporaryPassword: string;
   expiresAt: number;
 }
+export type EnvironmentPurpose = "test" | "production" | "other";
 export interface Choice {
   kind?: string;
   id: string;
@@ -160,6 +161,8 @@ export const access = {
   roles: (team: string) => http.get<Role[]>(`${teamPath(team)}/roles`),
   members: (team: string) => http.get<Member[]>(`${teamPath(team)}/members`),
   choices: (team: string) => http.get<Choices>(`${teamPath(team)}/choices`),
+  setEnvironmentPurpose: (team: string, environment: string, purpose: EnvironmentPurpose) =>
+    http.put<void>(`${teamPath(team)}/environments/${encodeURIComponent(environment)}/purpose`, { purpose }),
   capabilities: (team: string) =>
     http.get<Record<string, boolean>>(`${teamPath(team)}/capabilities`),
   saveRole: (team: string, id: string, input: RoleInput) =>

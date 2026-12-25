@@ -1,4 +1,11 @@
 export default {
+  environmentPurpose: "Umgebungszweck",
+  environmentPurposeHelp: "Nur Testumgebungen entsprechen auf Tests beschränkten Bereitstellungsrechten. Eine Änderung wirkt sich auf bestehende Rechte aus.",
+  selectPurposeEnvironment: "Projektumgebung auswählen",
+  saveEnvironmentPurpose: "Zweck speichern",
+  environmentPurposeSaved: "Umgebungszweck aktualisiert",
+  environmentWithProject: "{project} · {environment}",
+  environmentPurposeValues: {"test":"Test","production":"Produktion","other":"Sonstige"},
   executor: {"title": "Ausführungsknoten des Teams", "hint": "Verbindung zuerst speichern. Host, Benutzer und Zugangsdaten werden diesem Team zugeordnet. Änderungen erfordern eine neue Freigabe.", "fingerprint": "SSH-Host-Fingerabdruck", "fingerprintHint": "SHA256-Fingerabdruck über einen vertrauenswürdigen Kanal prüfen. Ungeprüfte Schlüssel nicht freigeben.", "assignedElsewhere": "Dieser SSH-Host oder Fingerabdruck ist für ein anderes Team reserviert. Verwenden Sie einen eigenen Ausführungsknoten.", "assigned": "Zugewiesen", "unassigned": "Nicht zugewiesen", "approve": "Knoten freigeben", "revoke": "Zuweisung widerrufen", "error": "Zuweisung konnte nicht geladen oder gespeichert werden.", "saved": "Zuweisung gespeichert"},
   previewTitle: "Berechtigungsvorschau",
   previewHint: "Mitglied, Aktion und sichtbare Ressource auswählen. Der Entwurf ändert keine aktuellen Rechte.",

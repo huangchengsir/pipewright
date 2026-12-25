@@ -301,7 +301,7 @@ describe("role and member data-scope controls", () => {
     clickOption(1);
     await settleControls();
     const production = wrapper.get(".environment-scope").findAll("label")
-      .find((node) => node.text() === "生产 A");
+      .find((node) => node.text() === "项目 A · 生产 A");
     expect(production).toBeDefined();
     await production!.get("input").setValue(true);
     await button(wrapper, "保存").trigger("click");

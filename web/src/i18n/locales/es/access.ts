@@ -1,4 +1,11 @@
 export default {
+  environmentPurpose: "Uso del entorno",
+  environmentPurposeHelp: "Solo los entornos marcados como prueba coinciden con los permisos de despliegue de prueba. Cambiar el uso afecta a los permisos existentes.",
+  selectPurposeEnvironment: "Seleccionar entorno del proyecto",
+  saveEnvironmentPurpose: "Guardar uso",
+  environmentPurposeSaved: "Uso del entorno actualizado",
+  environmentWithProject: "{project} · {environment}",
+  environmentPurposeValues: {"test":"Prueba","production":"Producción","other":"Otro"},
   executor: {"title": "Nodo de ejecución del equipo", "hint": "Guarde primero la conexión. El host, usuario y credenciales guardados se asignan a este equipo. Los cambios requieren nueva aprobación.", "fingerprint": "Huella del host SSH", "fingerprintHint": "Verifique la huella SHA256 por un canal de confianza. No apruebe claves sin verificar.", "assignedElsewhere": "Otro equipo tiene reservado este host SSH o esta huella. Usa un nodo de ejecución dedicado.", "assigned": "Asignado", "unassigned": "Sin asignar", "approve": "Aprobar este nodo", "revoke": "Revocar asignación", "error": "No se pudo leer o guardar la asignación.", "saved": "Asignación guardada"},
   previewTitle: "Vista previa de permisos",
   previewHint: "Elige un miembro, una acción y un recurso visible. El borrador no cambia los permisos actuales.",

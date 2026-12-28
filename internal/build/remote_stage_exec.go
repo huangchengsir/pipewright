@@ -11,16 +11,14 @@ package build
 //  4. 收尾删远程工作区(尽力)。
 //
 // 安全/语义沿用:命令 array 化(不拼 shell);secret 经 -e 注入容器(与本地同,不更差);失败映射 ErrBuildFailed。
-// 边界(后续增量):远程测试报告/质量门禁采集(报告文件在远程,本期不回采,优雅跳过);多 runner 负载均衡 /
-// 按 stage 选 runner。
-
+// 回采报告使用独立的有界读取，不在控制机解包。
 import (
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"github.com/huangchengsir/pipewright/internal/target"
-	"github.com/huangchengsir/pipewright/internal/tenancy"
+
 	"io"
 	"os"
 	"strings"
@@ -77,14 +75,14 @@ func NewStageExecutorWithRunner(b *Builder, reportSink TestReportSink, lookup Ru
 			return local(ctx, r, stage, rep)
 		}
 		if serverID, ok := lookup.RunnerFor(ctx, r.ProjectID); ok && strings.TrimSpace(serverID) != "" {
-			return b.runStageRemote(ctx, r, stage, rep, serverID, tgt)
+			return b.runStageRemote(ctx, r, stage, rep, serverID, tgt, reportSink)
 		}
 		return local(ctx, r, stage, rep)
 	}
 }
 
 // runStageRemote 在远程 runner 上执行本阶段的 script job(见文件头模型)。
-func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter, serverID string, tgt remoteExec) error {
+func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter, serverID string, tgt remoteExec, reportSink TestReportSink) error {
 	scriptJobs := make([]pipeline.Job, 0, len(stage.Jobs))
 	for _, jb := range stage.Jobs {
 		if isScriptJob(jb.Type) {
@@ -174,8 +172,9 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 	}
 
 	// 3) 在远程机用容器跑 script job(远程 driver:docker run 经 SSH)。
-	driver := &scriptEvidenceDriver{Driver: NewRemoteDriver(tgt, serverID, "docker"), sink: &reporterSink{rep: rep}}
-	onLine := func(stream, line string) { _ = rep.Log(ctx, stream, line) }
+	sink := &reporterSink{rep: rep}
+	remote := *b
+	remote.driver = &scriptEvidenceDriver{Driver: NewRemoteDriver(tgt, serverID, "docker"), sink: sink}
 	for _, jb := range scriptJobs {
 		if canceled(ctx) {
 			return run.ErrCanceled
@@ -186,14 +185,19 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 			return ErrBuildFailed
 		}
 		step.Env = appendSourceEnv(ctx, r, append(runParamsAsEnv(r.Trigger.Params), step.Env...))
-		if err := b.runScriptOnDriver(ctx, driver, onLine, step, remoteWS, rep); err != nil {
+		if err := remote.runScriptStepWithOpts(ctx, sink, 0, step, remoteWS); err != nil {
 			markRemoteOmissions(stage, rep, true)
 			return err
 		}
 	}
 
 	markRemoteOmissions(stage, rep, false)
-	_ = rep.Log(ctx, streamStdout, fmt.Sprintf("✓ 远程 runner(%s)执行完成;测试报告/质量门禁在远程模式暂不回采(后续增量)", serverID))
+	if spec := reportSpecFromStage(stage); spec != nil {
+		if err := evaluateStageReport(ctx, reportSink, r, stage, rep, spec, func(rel string) ([]byte, error) { return readRemoteReport(ctx, tgt, serverID, remoteWS, rel) }); err != nil {
+			return err
+		}
+	}
+	_ = rep.Log(ctx, streamStdout, "远程执行完成")
 	return nil
 }
 
@@ -203,43 +207,9 @@ func markRemoteOmissions(stage pipeline.Stage, rep dagrun.StageReporter, failed 
 			run.RecordExecution(rep, run.ExecutionStub)
 		}
 	}
-	if len(stage.Services) > 0 || reportSpecFromStage(stage) != nil {
+	if len(stage.Services) > 0 {
 		run.RecordExecution(rep, run.ExecutionStub)
 	}
-}
-
-// runScriptOnDriver 用给定 driver(本地或远程)跑一条 script 步骤;remoteWS 为容器挂载的工作区(远程机上的路径)。
-// 与 runScriptStep 同语义(env 注入、workdir、多行 set -e 脚本、array 不拼 host shell),只是 driver 可注入。
-func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine func(stream, line string), step pipeline.PipelineStep, remoteWS string, receiver any) error {
-	if err := tenancy.VerifyExecution(ctx); err != nil {
-		return err
-	}
-	plain, secretEnv := b.buildArgs(ctx, step.Env)
-	env := append(plain, secretEnv...)
-
-	workdir := scriptWorkspaceMount
-	if sub := strings.TrimSpace(step.WorkDir); sub != "" {
-		workdir = joinContainerPath(scriptWorkspaceMount, sub)
-	}
-	script := "set -e\n" + strings.Join(step.Commands, "\n")
-	cmd := []string{"sh", "-c", script}
-
-	// 资源规格透传给远程 docker run(--cpus/--memory);远程 docker 不支持时由其自身报错(诚实边界)。
-	// 远程模式本期不套 timeout/retry(留后续增量)。
-	opts, err := scriptRunOptions(ctx)
-	if err != nil {
-		return err
-	}
-	endScript := run.MeasureTiming(ctx, receiver, -1, run.TimingScript)
-	code, err := driver.RunToolchain(ctx, step.Image, remoteWS, workdir, env, cmd, step.Resource, opts, onLine)
-	endScript()
-	if err != nil || code != 0 {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return run.ErrCanceled
-		}
-		return ErrBuildFailed
-	}
-	return nil
 }
 
 // uploadWorkspace 把本地工作区打成 tar.gz(流式)经 target.Upload 传到远程 remoteTar。

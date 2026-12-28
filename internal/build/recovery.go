@@ -303,6 +303,11 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 			switch {
 			case isScriptJob(jb.Type):
 				var e error
+				if _, remote := b.driver.(*recoveryRemoteDriver); remote {
+					single := stage
+					single.Jobs = []pipeline.Job{jb}
+					nodeCtx = context.WithValue(nodeCtx, reportCaptureKey{}, &reportCapture{spec: reportSpecFromStage(single)})
+				}
 				outputs, e = copyBuilder.runScriptJobIsolated(nodeCtx, sink, recorder, r, jb, stage, proj, settings, serviceNetwork, upstream, reports)
 				return e
 			case isBuildImageJob(jb.Type):

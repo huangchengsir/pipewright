@@ -304,7 +304,7 @@ export default {
     whereLabel: 'Dónde se ejecuta la compilación',
     optionLocal: 'Compilación local (máquina de control)',
     optionRemote: 'Remota: {name} ({host})',
-    hint: 'La compilación remota requiere un runtime de contenedores (docker/nerdctl/podman) en esa máquina. Solo los jobs de tipo script se ejecutan en remoto; los informes de pruebas / puertas de calidad aún no se recopilan en modo remoto (mejora incremental posterior).',
+    hint: "Los scripts SSH requieren Docker. Se admiten informes JUnit y de cobertura. La ausencia de informes obligatorios bloquea las siguientes etapas.",
     saving: 'Guardando…',
     save: 'Guardar configuración del runner',
   },

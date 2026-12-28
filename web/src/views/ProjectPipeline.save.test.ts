@@ -116,7 +116,7 @@ async function editTrigger(pattern = 'acceptance/*'): Promise<void> {
   await panel.find('.add-row-btn').trigger('click')
   await panel.find('.map-input--mono').setValue(pattern)
   await panel.find('.map-cell:nth-child(2) input').setValue('acceptance-test')
-  await panel.find('textarea').setValue('backend/**\nshared/**\nbackend/**')
+  await panel.get('textarea.path-filters-input').setValue('backend/**\nshared/**\nbackend/**')
 }
 
 async function editEnvironment(): Promise<void> {
@@ -566,6 +566,8 @@ describe('ProjectPipeline draft save scope (#190/#193)', () => {
     await editVariable()
     await switchTab('triggers')
     await editTrigger()
+    // Unsaved simulation input must not replace the configured path filters.
+    await wrapper!.findComponent(TriggersPanel).get('.diagnostics dialog textarea').setValue('preview-only/**')
     await wrapper!.findComponent(ProjectPreviewConfig).find('input.pvc__in').setValue('preview.example.com')
     const stages: PipelineStage[] = [{ id: 'stage-1', name: 'Build', kind: 'build', jobs: [] }]
     wrapper!.findComponent(CanvasStub).vm.$emit('update', stages)

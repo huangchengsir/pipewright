@@ -320,7 +320,7 @@ export default {
     whereLabel: '构建在哪执行',
     optionLocal: '本地构建(中控机)',
     optionRemote: '远程:{name}({host})',
-    hint: '远程构建需该机装有容器运行时(docker/nerdctl/podman)。仅 script 类型 job 在远程执行;测试报告/质量门禁在远程模式暂不回采(后续增量)。',
+    hint: "远程脚本通过 SSH 在安装了 Docker 的构建机执行。可回采 JUnit 和覆盖率报告，缺少门禁要求的报告会阻断后续阶段。",
     saving: '保存中…',
     save: '保存 runner 配置',
   },

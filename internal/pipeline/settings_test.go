@@ -3,12 +3,14 @@ package pipeline
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/storetest"
 	"github.com/huangchengsir/pipewright/internal/vault"
 )
@@ -100,6 +102,39 @@ func TestSettingsGetLazyDefault(t *testing.T) {
 	}
 	if !st2.UpdatedAt.Equal(st.UpdatedAt) {
 		t.Fatalf("重复 Get 不应改 updatedAt: %v != %v", st2.UpdatedAt, st.UpdatedAt)
+	}
+}
+
+func TestSettingsFirstReadDuringWebhookRun(t *testing.T) {
+	svc, _, db, _, id := newSettingsSvc(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO pipeline_runs
+	(id, project_id, status, trigger_type, trigger_branch, trigger_commit, trigger_actor, resolved_environment, resolved_target_server_ids, created_at)
+	VALUES ('first', ?, 'running', 'webhook', 'main', '', 'fixture', '', '[]', ?)`, id, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := svc.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("first read during run: %v", err)
+	}
+	if cfg.Build.Model != BuildModelDockerfile || len(cfg.Environments) != 0 {
+		t.Fatal("expected empty project defaults")
+	}
+	if _, err = svc.Save(ctx, id, SettingsInput{Build: DefaultSettings().Build}); !errors.Is(err, configstate.ErrBusy) {
+		t.Fatalf("write during run: %v", err)
+	}
+	var count int
+	if err = db.QueryRow("SELECT COUNT(*) FROM pipeline_settings WHERE project_id=?", id).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected settings insert: %d %v", count, err)
+	}
+	if _, err = db.Exec("UPDATE pipeline_runs SET status='success' WHERE id='first'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Get(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow("SELECT COUNT(*) FROM pipeline_settings WHERE project_id=?", id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("idle default: %d %v", count, err)
 	}
 }
 

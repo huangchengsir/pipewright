@@ -258,12 +258,12 @@ func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []str
 	// A Docker invocation failure does not prove whether the daemon finished
 	// creating a container, even when the process itself returned code 125.
 	knownExit := code != 125 && (code == 0 && runErr == nil || knownCLIExit(ctx, code, runErr))
-	canceledLocally := v.ref.ServerID == "" && (ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded))
+	canceledAttempt := (ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded))
 	v.ref.CreationUnknown = !knownExit
 	state := "outcome_unknown"
 	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if (knownExit || canceledLocally) && d.toolchainRuntimeMatches(clean, v.ref) {
+	if (knownExit || canceledAttempt) && d.toolchainRuntimeMatches(clean, v.ref) {
 		absent, id, inspectErr := d.inspectOwned(clean, v.ref)
 		switch {
 		case inspectErr == nil && absent && knownExit:
@@ -271,10 +271,16 @@ func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []str
 		case inspectErr == nil && !absent:
 			v.ref.ID = id
 			v.ref.CreationUnknown = false
-			if canceledLocally {
-				return code, errors.Join(runErr, d.cleanCanceledToolchain(ctx, v, onLine))
+			if canceledAttempt {
+				if cleanErr := d.cleanCanceledToolchain(ctx, v, onLine); cleanErr != nil {
+					return code, errors.Join(runErr, cleanErr, runretry.ErrUnknown)
+				}
+				return code, runErr
 			}
 		}
+	}
+	if v.ref.ServerID != "" && state != "drained" {
+		runErr = errors.Join(runErr, runretry.ErrUnknown)
 	}
 	persistErr := d.recordToolchainResource(ctx, v, state)
 	if persistErr != nil {
@@ -334,4 +340,30 @@ func (d *shellDriver) cleanCanceledToolchain(ctx context.Context, v ownedService
 		}
 	}
 	return runretry.ErrUnknown
+}
+
+// Uncaptured SSH attempts have no recovery ledger. Never repeat an ambiguous
+// command. Only remove an exact label + full container ID on the pinned workspace.
+func (d *shellDriver) runRemoteAttempt(ctx context.Context, args, display []string, onLine func(string, string)) (int, error) {
+	name, owner := "pw-task-"+uuid.NewString(), rand.Text()
+	args = append([]string{"run", "--name", name, "--label", serviceOwnerLabel + "=" + owner}, args[1:]...)
+	emitCmd(onLine, d.bin, display)
+	code, err := d.cmdr.Stream(ctx, d.bin, args, "", onLine)
+	if ctx.Err() == nil && err == nil && code >= 0 && code != 125 {
+		return code, nil
+	}
+	if ctx.Err() != nil {
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		ref := runretry.ResourceRef{Kind: "container", Owner: owner, Name: name}
+		if absent, id, e := d.inspectOwned(clean, ref); e == nil && !absent && id != "" {
+			ref.ID = id
+			if _, _, rc, rmErr := d.cmdr.Run(clean, d.bin, []string{"rm", "-f", "-v", id}, ""); rc == 0 && rmErr == nil {
+				if gone, _, checkErr := d.inspectOwned(clean, ref); checkErr == nil && gone {
+					return -1, ctx.Err()
+				}
+			}
+		}
+	}
+	return -1, errors.Join(err, runretry.ErrUnknown)
 }

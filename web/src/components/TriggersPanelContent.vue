@@ -22,6 +22,7 @@ import {
 import { HttpError } from '../api/http'
 import {useAuthorizedRequestScope} from '../composables/useAuthorizedRequestScope'
 import {usePermission} from '../composables/usePermission'
+import WebhookDiagnostics from './WebhookDiagnostics.vue'
 import PermissionGate from './PermissionGate.vue'
 import { configRevisionOf } from '../api/configRevision'
 import { useProjectConfigRevisionParticipant } from '../composables/useProjectConfigRevisions'
@@ -550,6 +551,8 @@ const clipboardWebhookUrl = computed(() => webhookProvider.value === 'github' ? 
           </div>
         </div>
       </section>
+
+      <WebhookDiagnostics :key="props.projectId" :project-id="props.projectId" />
 
       <!-- ═══ Section 2: Trigger events ════════════════════════════════════ -->
       <section class="config-card" aria-labelledby="tp-events-heading">

@@ -18,7 +18,7 @@ const chain={downstream:[{downstreamProjectId:'p2',branch:'main',enabled:false}]
 const wrappers:VueWrapper[]=[]
 let read=true,edit=true,start=true
 async function settle(){for(let i=0;i<4;i++)await flushPromises()}
-function render(component:typeof TriggersPanel|typeof ChainPanel){const w=mount(component,{props:{projectId:'p1'},attachTo:document.body,global:{stubs:{CronPanel:true,EnvironmentsPanel:true,ConcurrencyPanel:true,ParametersPanel:true,ChainPanel:component===TriggersPanel,RunnerPanel:true,Teleport:true}}});wrappers.push(w);return w}
+function render(component:typeof TriggersPanel|typeof ChainPanel){const w=mount(component,{props:{projectId:'p1'},attachTo:document.body,global:{stubs:{CronPanel:true,EnvironmentsPanel:true,ConcurrencyPanel:true,ParametersPanel:true,ChainPanel:component===TriggersPanel,RunnerPanel:true,RouterLink:true,Teleport:true}}});wrappers.push(w);return w}
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve}}
 beforeEach(()=>{
  vi.resetAllMocks();setActivePinia(createPinia());read=true;edit=true;start=true
@@ -33,7 +33,11 @@ describe('trigger and chain permission boundaries',()=>{
  it('keeps every trigger editing control disabled for a reader and blocks exposed save',async()=>{
   edit=false;const w=render(TriggersPanel);await settle()
   expect(w.findAll('.ev-toggle:not(.ev-toggle--always-on)')).toHaveLength(4)
-  for(const control of w.findAll('.ev-toggle,.seg-btn,.row-del-btn,.add-row-btn,.map-input,textarea,.secret-wrap>.btn-mini'))expect(control.attributes('disabled')).toBeDefined()
+  for(const control of w.findAll('.ev-toggle,.seg-btn,.row-del-btn,.add-row-btn,.map-input,textarea:not(.diagnostics textarea),.secret-wrap>.btn-mini'))expect(control.attributes('disabled')).toBeDefined()
+  expect(w.get('textarea.path-filters-input').attributes('disabled')).toBeDefined()
+  // Simulation is read-only and must not grant write access to the saved filters.
+  await w.get('.diagnostics dialog textarea').setValue('preview-only/**')
+  expect((w.get('textarea.path-filters-input').element as HTMLTextAreaElement).value).toBe('')
   expect(w.find('.btn-primary').exists()).toBe(false)
   expect(await (w.vm as unknown as {save:()=>Promise<boolean>}).save()).toBe(false)
   await w.get('.secret-wrap>.btn-mini').trigger('click');await settle();expect(mocks.reset).not.toHaveBeenCalled();expect(mocks.saveTrigger).not.toHaveBeenCalled()

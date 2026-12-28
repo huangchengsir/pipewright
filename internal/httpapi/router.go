@@ -587,6 +587,8 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		// secret/reset 须在通用 trigger 路由之外单独注册;均过 auth + 写方法 CSRF。
 		t := o.triggers
 		ar.Get("/projects/{id}/trigger", makeGetTriggerHandler(t))
+		ar.Get("/projects/{id}/trigger/deliveries", triggerDiagnostics(t))
+		ar.Post("/projects/{id}/trigger/simulate", triggerDiagnostics(t))
 		ar.Put("/projects/{id}/trigger", makeSaveTriggerHandler(t))
 		ar.Post("/projects/{id}/trigger/secret/reset", makeResetTriggerSecretHandler(t, aud))
 		if o.integrationZone != nil {

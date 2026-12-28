@@ -304,7 +304,7 @@ export default {
     whereLabel: '빌드 실행 위치',
     optionLocal: '로컬 빌드(중앙 제어 머신)',
     optionRemote: '원격: {name}({host})',
-    hint: '원격 빌드에는 해당 머신에 컨테이너 런타임(docker/nerdctl/podman)이 설치되어 있어야 합니다. script 유형 job만 원격에서 실행되며, 테스트 보고서 / 품질 게이트는 원격 모드에서 아직 수집되지 않습니다(추후 증분 대응).',
+    hint: "SSH 스크립트에는 Docker가 필요합니다. JUnit 및 커버리지 보고서를 수집하며 필수 보고서가 없으면 다음 단계를 차단합니다.",
     saving: '저장 중…',
     save: '러너 설정 저장',
   },

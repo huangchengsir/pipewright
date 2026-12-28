@@ -71,6 +71,7 @@ func (s *retryEvidenceSink) EmitArtifact(_ context.Context, a run.Artifact) erro
 
 type retryCountingDriver struct {
 	Driver
+	t              *testing.T
 	mu             sync.Mutex
 	counts         map[string]int
 	fail           map[string]bool
@@ -95,10 +96,19 @@ func (d *retryCountingDriver) RunToolchain(_ context.Context, _ string, ws, _ st
 	}
 	switch strings.Split(name, "/")[0] {
 	case "A":
-		_ = os.WriteFile(filepath.Join(ws, "out.txt"), []byte("persisted payload"), 0644)
-		_ = os.WriteFile(filepath.Join(ws, pipewrightEnvFileName), []byte("OUTPUT_TOKEN=private-dynamic-value\n"), 0644)
+		if err := os.WriteFile(filepath.Join(ws, "out.txt"), []byte("persisted payload"), 0644); err != nil {
+			d.t.Errorf("retry fixture write for %s: %v", name, err)
+			return 1, err
+		}
+		if err := os.WriteFile(filepath.Join(ws, pipewrightEnvFileName), []byte("OUTPUT_TOKEN=private-dynamic-value\n"), 0644); err != nil {
+			d.t.Errorf("retry fixture write for %s: %v", name, err)
+			return 1, err
+		}
 	case "implicit":
-		_ = os.WriteFile(filepath.Join(ws, "scratch.txt"), []byte("temporary handoff"), 0644)
+		if err := os.WriteFile(filepath.Join(ws, "scratch.txt"), []byte("temporary handoff"), 0644); err != nil {
+			d.t.Errorf("retry fixture write for %s: %v", name, err)
+			return 1, err
+		}
 	case "consume":
 		if data, e := os.ReadFile(filepath.Join(ws, "scratch.txt")); e != nil || string(data) != "temporary handoff" {
 			return 1, nil
@@ -185,7 +195,7 @@ func newRetryHarnessWithStore(t *testing.T, st *store.Store, spec pipeline.Spec,
 	if e != nil {
 		t.Fatal(e)
 	}
-	driver := &retryCountingDriver{counts: map[string]int{}, fail: map[string]bool{}}
+	driver := &retryCountingDriver{t: t, counts: map[string]int{}, fail: map[string]bool{}}
 	b := newDAGTestBuilder(driver, resolvedEvidenceCloner{full: checkoutTestSHA, short: checkoutTestSHA[:7]})
 	b.artStore = art
 	var key [32]byte

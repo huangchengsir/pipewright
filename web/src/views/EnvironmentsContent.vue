@@ -39,6 +39,15 @@ import SkeletonBlock from "../components/ui/SkeletonBlock.vue";
 import StatusBadge from "../components/ui/StatusBadge.vue";
 import AppSelect from "../components/ui/AppSelect.vue";
 import "../styles/kubernetes.css";
+import "../styles/delivery.css";
+import EnvironmentMatrix from "./EnvironmentMatrix.vue";
+
+const panoramic = ref(false);
+const matrix = ref<InstanceType<typeof EnvironmentMatrix>>();
+function openHistory(id: string) {
+  panoramic.value = false;
+  setProject(id);
+}
 import ReleaseGuardPanel from "../components/run/ReleaseGuardPanel.vue";
 import IntegrationZonePanel from "../components/IntegrationZonePanel.vue";
 import { useSessionStore } from "../stores/session";
@@ -236,11 +245,17 @@ onMounted(() => {
       <AppButton
         variant="default"
         :loading="loadState === 'loading'"
-        @click="load"
+        @click="panoramic ? matrix?.load() : load()"
         >{{ t("common.refresh") }}</AppButton
       >
     </header>
 
+    <div class="dv-tabs">
+      <button type="button" :aria-pressed="!panoramic" @click="panoramic=false">{{t('delivery.cards')}}</button>
+      <button type="button" :aria-pressed="panoramic" @click="panoramic=true">{{t('delivery.matrix')}}</button>
+    </div>
+    <EnvironmentMatrix v-if="panoramic" ref="matrix" :projects="projects" @select="openHistory" />
+    <template v-else>
     <!-- Project filter -->
     <div class="env-controls">
       <label class="env-controls__field">
@@ -481,6 +496,7 @@ onMounted(() => {
         </div>
       </article>
     </div>
+    </template>
   </div>
 </template>
 

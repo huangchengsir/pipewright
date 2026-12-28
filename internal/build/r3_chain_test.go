@@ -91,6 +91,16 @@ func TestR3DeclaredNonReusableOutputNeedsExplicitProducerRebuild(t *testing.T) {
 	}
 	b := h.node(t, "root", "stage", "B")
 	aNode := h.node(t, "root", "stage", "A")
+	// Plan rejects a skipped B. Check that the intended failure actually reached B.
+	for _, check := range []struct{ name, key, want string }{
+		{"A", aNode.Key, "success"}, {"B", b.Key, "failed"},
+	} {
+		var status, reason string
+		err := h.store.DB.QueryRow("SELECT status,reason_code FROM run_retry_nodes WHERE attempt_id='root' AND node_key=?", check.key).Scan(&status, &reason)
+		if err != nil || status != check.want {
+			t.Fatalf("before retry: node=%s status=%q want=%q reason=%q calls=%v err=%v", check.name, status, check.want, reason, h.driver.counts, err)
+		}
+	}
 	p, e := h.s.Plan(context.Background(), "root", []string{b.Key})
 	if e != nil || p.CanSubmit || len(p.RebuildGroups) != 1 || p.RebuildGroups[0].ReasonCode != "checkpoint_nonreusable" {
 		t.Fatal(p, e)

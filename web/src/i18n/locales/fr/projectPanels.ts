@@ -304,7 +304,7 @@ export default {
     whereLabel: 'Où le build s’exécute',
     optionLocal: 'Build local (machine de contrôle)',
     optionRemote: 'Distant : {name} ({host})',
-    hint: 'Le build distant nécessite un runtime de conteneurs (docker/nerdctl/podman) sur cette machine. Seuls les jobs de type script s’exécutent à distance ; les rapports de tests / portes de qualité ne sont pas encore collectés en mode distant (amélioration incrémentale à venir).',
+    hint: "Les scripts SSH nécessitent Docker. Les rapports JUnit et de couverture sont pris en charge. Tout rapport requis manquant bloque les étapes suivantes.",
     saving: 'Enregistrement…',
     save: 'Enregistrer la configuration du runner',
   },

@@ -54,10 +54,17 @@ func scriptSteps(settings *pipeline.Settings) []pipeline.PipelineStep {
 // ordinal 是该步在整次运行步骤计划里的序号(已 StepRunning)。返回 nil=成功;
 // 非零退出 → ErrBuildFailed(调用方置 failed + SetFailureLog);ctx 取消 → run.ErrCanceled。
 func (b *Builder) runScriptStep(ctx context.Context, sink run.StepSink, ordinal int, step pipeline.PipelineStep, workspace string, cache ...jobCacheConfig) error {
+	return b.runScriptAttempt(ctx, b.driver, b.lineSink(sink, ordinal), step, workspace, sink, ordinal, cache...)
+}
+
+func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine func(string, string), step pipeline.PipelineStep, workspace string, receiver any) error {
+	return b.runScriptAttempt(ctx, driver, onLine, step, workspace, receiver, -1)
+}
+
+func (b *Builder) runScriptAttempt(ctx context.Context, driver Driver, onLine func(string, string), step pipeline.PipelineStep, workspace string, receiver any, ordinal int, cache ...jobCacheConfig) error {
 	if err := tenancy.VerifyExecution(ctx); err != nil {
 		return err
 	}
-	onLine := b.lineSink(sink, ordinal)
 
 	// env:非 secret → 明文 K=V;secret → vault.Reveal 明文 K=V(注入容器,绝不回显值)。
 	// 复用与构建变量同款拆分(buildArgs):secret 明文即取即用,脱敏由 per-run Masker 兜底。
@@ -81,9 +88,12 @@ func (b *Builder) runScriptStep(ctx context.Context, sink run.StepSink, ordinal 
 	if err != nil {
 		return err
 	}
-	endScript := run.MeasureTiming(ctx, sink, ordinal, run.TimingScript)
-	code, err := b.driver.RunToolchain(ctx, step.Image, workspace, workdir, env, cmd, step.Resource, opts, onLine)
+	endScript := run.MeasureTiming(ctx, receiver, ordinal, run.TimingScript)
+	code, err := driver.RunToolchain(ctx, step.Image, workspace, workdir, env, cmd, step.Resource, opts, onLine)
 	endScript()
+	if errors.Is(err, runretry.ErrUnknown) {
+		return runretry.ErrUnknown
+	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return run.ErrCanceled
 	}
@@ -117,9 +127,6 @@ func scriptRunOptions(ctx context.Context) (ToolchainRunOptions, error) {
 // 重试(step.Retries>0):整步非零退出/容器启动失败时重跑,达上限(共 1+Retries 次尝试)才判失败。
 // run.ErrCanceled(取消)绝不重试。每次重试前再查一次 parent ctx。
 func (b *Builder) runScriptStepWithOpts(ctx context.Context, sink run.StepSink, ordinal int, step pipeline.PipelineStep, workspace string, cache ...jobCacheConfig) error {
-	if err := tenancy.VerifyExecution(ctx); err != nil {
-		return err
-	}
 	onLine := b.lineSink(sink, ordinal)
 	attempts := step.Retries + 1
 	if attempts < 1 {
@@ -151,6 +158,10 @@ func (b *Builder) runScriptStepWithOpts(ctx context.Context, sink run.StepSink, 
 		// 上层取消优先:用户取消 / 上层超时 → 立即终止,不重试。
 		if ctx.Err() != nil {
 			return run.ErrCanceled
+		}
+		if errors.Is(err, runretry.ErrUnknown) {
+			onLine("stderr", "执行结果尚未确认，已停止自动重试")
+			return ErrBuildFailed
 		}
 		if errors.Is(err, run.ErrCanceled) && !timedOut {
 			// runScriptStep 因子 ctx 取消返回 Canceled,但若那是本步超时所致(timedOut),

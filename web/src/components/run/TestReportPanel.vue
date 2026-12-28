@@ -56,12 +56,13 @@ async function load(id: string): Promise<void> {
 watch(() => props.runId, (id) => { if (id) void load(id) }, { immediate: true })
 
 const hasReports = computed(() => reports.value.length > 0)
+const measured = computed(() => reports.value.filter(r => r.format !== 'junit_unavailable'))
 
 // 跨阶段聚合(总览条):合计通过/失败/跳过 + 覆盖率取「最低的有效值」(最保守视图)。
 const totals = computed(() => {
   let passed = 0, failed = 0, skipped = 0, total = 0
   let minCoverage = -1
-  for (const r of reports.value) {
+  for (const r of measured.value) {
     passed += r.passed
     failed += r.failed
     skipped += r.skipped
@@ -122,6 +123,7 @@ function passRate(r: { passed: number; total: number }): number {
       </div>
 
       <!-- 总览统计条 -->
+      <div v-if="measured.length" class="tr-analysis">
       <div class="tr-summary">
         <div class="stat stat--pass">
           <span class="stat-num">{{ totals.passed }}</span>
@@ -135,8 +137,11 @@ function passRate(r: { passed: number; total: number }): number {
           <span class="stat-num">{{ totals.skipped }}</span>
           <span class="stat-label">{{ t('run.statSkip') }}</span>
         </div>
-        <div class="stat stat--total">
-          <span class="stat-num">{{ totals.total }}</span>
+        <div class="stat stat--total" :style="{
+          '--pass-angle': totals.total ? (totals.passed / totals.total) * 360 + 'deg' : '0deg',
+          '--count-angle': totals.total ? ((totals.passed + totals.failed) / totals.total) * 360 + 'deg' : '0deg'
+        }">
+          <span class="stat-num" :data-long="totals.total>999999?true:undefined">{{ totals.total }}</span>
           <span class="stat-label">{{ t('run.statTotal') }}</span>
         </div>
       </div>
@@ -147,18 +152,19 @@ function passRate(r: { passed: number; total: number }): number {
           <span class="coverage-label">{{ t('run.lineCoverage') }}</span>
           <span class="coverage-val mono">{{ coverageText(totals.coverage) }}</span>
         </div>
-        <div class="coverage-track" role="meter" :aria-valuenow="Math.round(totals.coverage)" aria-valuemin="0" aria-valuemax="100">
+        <div class="coverage-track" role="meter" :aria-label="t('run.lineCoverage')" :aria-valuenow="Math.round(totals.coverage)" aria-valuemin="0" aria-valuemax="100">
           <div
             class="coverage-fill"
-            :class="{ 'coverage-fill--low': totals.coverage < 60, 'coverage-fill--mid': totals.coverage >= 60 && totals.coverage < 80 }"
+            :class="{ 'coverage-fill--low': gate.enabled && !gate.passed }"
             :style="{ width: `${Math.min(100, Math.max(0, totals.coverage))}%` }"
           />
         </div>
       </div>
 
+      </div>
       <!-- 各阶段明细(多阶段时) -->
-      <ul v-if="reports.length > 1" class="stage-list" role="list">
-        <li v-for="r in reports" :key="r.id" class="stage-row">
+      <ul v-if="measured.length > 1" class="stage-list" role="list">
+        <li v-for="r in measured" :key="r.id" class="stage-row">
           <span class="stage-name">{{ r.stageName || t('run.stageFallbackName') }}</span>
           <span class="stage-counts mono">
             <span class="sc-pass">{{ r.passed }}✓</span>
@@ -257,13 +263,18 @@ function passRate(r: { passed: number; total: number }): number {
 }
 
 /* ─── summary stat strip ─────────────────────────────────────────────────── */
+.tr-analysis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px),1fr));
+  gap: 20px;
+  align-items: center;
+  padding: 20px;
+}
 .tr-summary {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 1px;
-  padding: 16px;
-  background: var(--color-border);
-  margin: 16px;
+  grid-template-columns: minmax(104px, 42%) minmax(0,1fr);
+  gap: 4px 16px;
+  align-items: center;
   border-radius: var(--rounded-md);
   overflow: hidden;
 }
@@ -272,9 +283,41 @@ function passRate(r: { passed: number; total: number }): number {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  padding: 12px 8px;
-  background: var(--color-card);
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 4px;
+  overflow-wrap: anywhere;
+  text-align: center;
+  min-width: 0;
+}
+.stat--total {
+  grid-row: 1 / span 3;
+  grid-column: 1;
+  position: relative;
+  isolation: isolate;
+  min-height: 108px;
+}
+.stat--total::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 104px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: conic-gradient(var(--color-green) var(--pass-angle),var(--color-red) var(--pass-angle) var(--count-angle),var(--color-border-strong,var(--color-border)) var(--count-angle));
+  mask: radial-gradient(closest-side, transparent 85%, black 87%);
+}
+.stat--total .stat-num { font-size: 1.05rem; font-variant-numeric: tabular-nums }
+.stat--total:has(.stat-num[data-long])::before{display:none}
+.tr-summary .stat:not(.stat--total) {flex-direction:row-reverse;justify-content:space-between;padding:4px}
+.tr-summary .stat:not(.stat--total) .stat-num {font-size:15px}
+.tr-summary .stat:not(.stat--total) .stat-label {font-size:13px;color:var(--color-dim)}
+.tr-summary .stat:not(.stat--total) .stat-label::before {display:inline-block;content:"";height:7px;width:7px;border-radius:50%;background:var(--color-green);margin-right:7px}
+.tr-summary .stat.stat--fail .stat-label::before{background:var(--color-red)}
+.tr-summary .stat.stat--skip .stat-label::before{background:var(--color-dim)}
+.stat--total .stat-label {
+  font-size: 11px;
 }
 
 .stat-num {
@@ -299,7 +342,7 @@ function passRate(r: { passed: number; total: number }): number {
 
 /* ─── coverage bar ───────────────────────────────────────────────────────── */
 .coverage {
-  padding: 0 16px 16px;
+  padding: 10px 12px;
 }
 
 .coverage-head {
@@ -316,7 +359,7 @@ function passRate(r: { passed: number; total: number }): number {
 }
 
 .coverage-val {
-  font-size: 0.86rem;
+  font-size: 1.22rem;
   font-weight: 700;
   color: var(--color-text);
 }
@@ -390,7 +433,7 @@ function passRate(r: { passed: number; total: number }): number {
 .mono { font-family: var(--font-mono); }
 
 @media (max-width: 640px) {
-  .tr-summary { grid-template-columns: repeat(2, 1fr); }
+  .tr-analysis {padding:14px;gap:10px}
   .stage-row { flex-wrap: wrap; gap: 6px 10px; }
 }
 </style>

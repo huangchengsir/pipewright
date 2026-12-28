@@ -23,11 +23,13 @@ concurrency:
 
 jobs:
   mirror:
+    # v2.8.0 ships on GitHub only. Keep explicit manual backfills available.
     if: >-
       vars.GITEE_RELEASE_REPO != '' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch != 'v2.8.0' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 30

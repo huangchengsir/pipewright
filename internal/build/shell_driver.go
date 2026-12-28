@@ -105,6 +105,9 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 	if _, captured := runretry.ExecutionFrom(ctx); captured {
 		return d.runOwnedToolchain(ctx, args, display, onLine)
 	}
+	if _, remote := d.cmdr.(*sshCommander); remote {
+		return d.runRemoteAttempt(ctx, args, display, onLine)
+	}
 	emitCmd(onLine, d.bin, display)
 	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)
 }

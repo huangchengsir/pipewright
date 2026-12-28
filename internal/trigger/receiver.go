@@ -163,31 +163,11 @@ func (rc *Receiver) dispatch(ctx context.Context, cfg *Config, event string, par
 		return &Result{Accepted: false, Ignored: IgnoredDuplicate}, nil
 	}
 
-	if !subscribed {
-		rc.setOutcome(ctx, recID, IgnoredEventNotSubscribed)
-		return &Result{Accepted: false, Ignored: IgnoredEventNotSubscribed}, nil
+	mapping, result := evaluateRules(cfg, subscribed, parsed)
+	if result.Outcome != OutcomeAccepted {
+		rc.setOutcome(ctx, recID, result.Outcome)
+		return &Result{Ignored: result.Outcome}, nil
 	}
-
-	// 分支匹配(通配 glob)。
-	mapping, matched := matchBranch(parsed.Branch, cfg.BranchMappings)
-	if !matched {
-		reason := IgnoredNoBranchMatch
-		if cfg.UnmatchedPolicy == PolicyRecord {
-			reason = IgnoredUnmatchedRecorded
-		} else {
-			reason = IgnoredUnmatchedIgnored
-		}
-		rc.setOutcome(ctx, recID, reason)
-		return &Result{Accepted: false, Ignored: reason}, nil
-	}
-
-	// 路径过滤(monorepo · P0):配了 glob 且**拿得到**改动文件时,文件不匹配任一 glob → 忽略。
-	// 拿不到改动文件列表(非 push 事件 / 畸形 payload / 无 commits)→ 放行不拦(诚实降级,见 matchPathFilters)。
-	if len(cfg.PathFilters) > 0 && len(parsed.ChangedFiles) > 0 && !matchPathFilters(cfg.PathFilters, parsed.ChangedFiles) {
-		rc.setOutcome(ctx, recID, IgnoredPathNoMatch)
-		return &Result{Accepted: false, Ignored: IgnoredPathNoMatch}, nil
-	}
-
 	runCtx, authorizationErr := triggerContext(ctx, rc.db, cfg.ProjectID)
 	if authorizationErr != nil {
 		if _, rollbackErr := rc.db.ExecContext(ctx, `DELETE FROM webhook_deliveries WHERE id=?`, recID); rollbackErr != nil {

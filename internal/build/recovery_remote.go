@@ -144,6 +144,9 @@ func (d *recoveryRemoteDriver) RunToolchain(ctx context.Context, image, hostDir,
 	if post {
 		return code, nil
 	} // Post has its own control receipt, never producer outputs.
+	if c, ok := ctx.Value(reportCaptureKey{}).(*reportCapture); ok && c.spec != nil {
+		c.fetch(ctx, d.target, d.serverID, remoteWS)
+	}
 	declarations, explicit, err := artifactDeclarations(job.Config)
 	if err != nil {
 		return code, err

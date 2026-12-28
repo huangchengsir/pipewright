@@ -304,7 +304,7 @@ export default {
     whereLabel: '建置在哪執行',
     optionLocal: '本機建置(中控機)',
     optionRemote: '遠端:{name}({host})',
-    hint: '遠端建置需該機裝有容器執行環境(docker/nerdctl/podman)。僅 script 類型 job 在遠端執行;測試報告/品質門禁在遠端模式暫不回採(後續增量)。',
+    hint: "透過 SSH 在已安裝 Docker 的主機執行指令碼。可收集 JUnit 及覆蓋率報告，缺少必要報告會阻擋後續階段。",
     saving: '儲存中…',
     save: '儲存 runner 設定',
   },

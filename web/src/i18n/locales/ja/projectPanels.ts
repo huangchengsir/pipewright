@@ -304,7 +304,7 @@ export default {
     whereLabel: 'ビルドの実行場所',
     optionLocal: 'ローカルビルド（中央制御機）',
     optionRemote: 'リモート：{name}（{host}）',
-    hint: 'リモートビルドには、そのマシンにコンテナランタイム（docker/nerdctl/podman）が必要です。リモートで実行されるのは script 型 job のみで、テストレポート / 品質ゲートはリモートモードでは未回収です（今後の増分対応）。',
+    hint: "SSH スクリプトには Docker が必要です。JUnit とカバレッジに対応し、必須レポートがない場合は後続ステージを停止します。",
     saving: '保存中…',
     save: 'ランナー設定を保存',
   },

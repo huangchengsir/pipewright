@@ -304,7 +304,7 @@ export default {
     whereLabel: 'Wo der Build läuft',
     optionLocal: 'Lokaler Build (Steuermaschine)',
     optionRemote: 'Entfernt: {name} ({host})',
-    hint: 'Der entfernte Build erfordert auf dieser Maschine eine Container-Laufzeitumgebung (docker/nerdctl/podman). Nur Jobs vom Typ script laufen entfernt; Testberichte / Qualitäts-Gates werden im entfernten Modus noch nicht erfasst (inkrementelle Nachbesserung).',
+    hint: "SSH-Skripte benötigen Docker. JUnit- und Abdeckungsberichte werden unterstützt. Fehlende Pflichtberichte blockieren nachfolgende Phasen.",
     saving: 'Wird gespeichert…',
     save: 'Runner-Einstellungen speichern',
   },

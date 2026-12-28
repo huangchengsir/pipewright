@@ -304,7 +304,7 @@ export default {
     whereLabel: 'Where the build runs',
     optionLocal: 'Local build (control machine)',
     optionRemote: 'Remote: {name} ({host})',
-    hint: 'Remote build requires a container runtime (docker/nerdctl/podman) on that machine. Only script-type jobs run remotely; test reports / quality gates are not yet collected in remote mode (incremental follow-up).',
+    hint: "SSH scripts require Docker on the runner. JUnit and coverage reports can be collected. Missing required reports block downstream stages.",
     saving: 'Saving…',
     save: 'Save runner settings',
   },

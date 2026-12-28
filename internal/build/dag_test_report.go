@@ -97,34 +97,58 @@ func collectStageReport(ctx context.Context, sink TestReportSink, r *run.Run, st
 		return nil // 该阶段未声明测试报告
 	}
 
+	read := func(rel string) ([]byte, error) { return os.ReadFile(safeJoinWorkspace(workspace, rel)) }
+	if capture, ok := ctx.Value(reportCaptureKey{}).(*reportCapture); ok {
+		if capture.spec == nil {
+			return nil
+		}
+		spec = capture.spec
+		read = capture.read
+	}
+	return evaluateStageReport(ctx, sink, r, stage, rep, spec, read)
+}
+
+func evaluateStageReport(ctx context.Context, sink TestReportSink, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter, spec *reportSpec, read func(string) ([]byte, error)) error {
 	gated := spec.thresholds.Enabled()
+	// Persist the decision separately from valid test counts, including when
+	// another job in this run already wrote a passing report.
+	blocked := func(reason string) error {
+		_ = rep.Log(ctx, streamStderr, reason)
+		if sink != nil {
+			_, err := sink.SaveTestReport(ctx, run.TestReport{
+				RunID: r.ID, StageID: stage.ID, StageName: stage.Name,
+				Format: "junit_unavailable", Coverage: testreport.CoverageUnknown,
+				GateEnabled: true, GatePassed: false, GateReason: reason,
+			})
+			if err != nil {
+				_ = rep.Log(ctx, streamStderr, "门禁结果保存失败，已阻断后续阶段")
+			}
+		}
+		return ErrQualityGate
+	}
 
 	// 读 + 解析 JUnit。
-	xmlPath := safeJoinWorkspace(workspace, spec.reportPath)
-	data, rerr := os.ReadFile(xmlPath)
+	data, rerr := read(spec.reportPath)
 	if rerr != nil {
-		msg := fmt.Sprintf("测试报告文件未找到或不可读:%s", spec.reportPath)
+		msg := "测试报告文件未找到或不可读"
 		_ = rep.Log(ctx, streamStderr, msg)
 		if gated {
-			_ = rep.Log(ctx, streamStderr, "⛔ 已声明质量门禁但缺测试报告,阻断后续阶段")
-			return ErrQualityGate
+			return blocked("门禁所需的测试报告不存在或不可读，已阻断后续阶段")
 		}
 		return nil // 仅展示:软失败
 	}
 	summary, perr := testreport.ParseJUnit(data)
 	if perr != nil {
-		_ = rep.Log(ctx, streamStderr, fmt.Sprintf("测试报告解析失败:%v", perr))
+		_ = rep.Log(ctx, streamStderr, "测试报告解析失败")
 		if gated {
-			_ = rep.Log(ctx, streamStderr, "⛔ 已声明质量门禁但报告无法解析,阻断后续阶段")
-			return ErrQualityGate
+			return blocked("门禁所需的测试报告无法解析，已阻断后续阶段")
 		}
 		return nil
 	}
 
 	// 可选覆盖率(次要项;失败软处理)。
 	if spec.coveragePath != "" {
-		covPath := safeJoinWorkspace(workspace, spec.coveragePath)
-		if cdata, cerr := os.ReadFile(covPath); cerr == nil {
+		if cdata, cerr := read(spec.coveragePath); cerr == nil {
 			if pct, cperr := testreport.ParseCoberturaCoverage(cdata); cperr == nil {
 				summary.Coverage = pct
 			} else {

@@ -130,3 +130,21 @@ func (w *RemoteWorkspace) Upload(ctx context.Context, serverID string, content i
 		return nil
 	})
 }
+
+// ExecStream uses the workspace's pinned identity and the normal live stream guard.
+// It does not inherit the cleanup capability.
+func (w *RemoteWorkspace) ExecStream(ctx context.Context, id string, cmd []string) (io.ReadCloser, error) {
+	if w == nil || w.service == nil || id != w.approved.Server.ID || len(cmd) == 0 {
+		return nil, ErrTargetChanged
+	}
+	var rc io.ReadCloser
+	err := w.service.withApprovedSSH(ctx, w.approved, func(addr string, cfg SSHConfig) error {
+		var e error
+		rc, e = w.service.dialer.RunStream(ctx, addr, cfg, cmd)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	return w.service.guardStream(ctx, w.approved, rc)
+}

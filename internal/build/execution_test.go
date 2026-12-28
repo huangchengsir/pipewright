@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -90,6 +91,7 @@ func TestRemoteExecutionEvidence(t *testing.T) {
 		name, want string
 		stage      pipeline.Stage
 		local      bool
+		wantErr    error
 	}{
 		{name: "empty", want: run.ExecutionPending, stage: scriptStage()},
 		{name: "source", want: run.ExecutionPending, stage: scriptStage(pipeline.Job{Type: "git_source"})},
@@ -100,7 +102,7 @@ func TestRemoteExecutionEvidence(t *testing.T) {
 		{name: "post_omitted", want: run.ExecutionMixed, stage: postStage("alpine", postSet)},
 		{name: "post_condition_skipped", want: run.ExecutionReal, stage: postStage("alpine", []pipeline.PostStep{{Condition: pipeline.PostOnFailure, Image: "alpine", Commands: []string{"true"}}})},
 		{name: "post_only_omitted", want: run.ExecutionStub, stage: pipeline.Stage{ID: "post", Post: []pipeline.PostStep{{Condition: pipeline.PostAlways, Image: "alpine", Commands: []string{"true"}}}}},
-		{name: "report_omitted", want: run.ExecutionMixed, stage: scriptStage(pipeline.Job{Type: "script", Config: map[string]any{"image": "alpine", "commands": "true", "testReport": "junit", "reportPath": "junit.xml", "gateMaxFailures": "0"}})},
+		{name: "missing_report_blocks", wantErr: ErrQualityGate, want: run.ExecutionReal, stage: scriptStage(pipeline.Job{Type: "script", Config: map[string]any{"image": "alpine", "commands": "true", "testReport": "junit", "reportPath": "junit.xml", "gateMaxFailures": "0"}})},
 		{name: "services_omitted", want: run.ExecutionMixed, stage: pipeline.Stage{ID: "services", Jobs: []pipeline.Job{scriptJob("script", "alpine", "true")}, Services: []pipeline.ServiceSpec{{Name: "db", Image: "redis"}}}},
 		{name: "fallback_local", want: run.ExecutionReal, stage: scriptStage(scriptJob("script", "alpine", "true")), local: true},
 	} {
@@ -111,8 +113,8 @@ func TestRemoteExecutionEvidence(t *testing.T) {
 				lookup.serverID = ""
 			}
 			rep := &evidenceReporter{}
-			if err := NewStageExecutorWithRunner(b, nil, lookup, &fakeRemoteTarget{})(context.Background(), &run.Run{ID: "r", ProjectID: "p1"}, tc.stage, rep); err != nil {
-				t.Fatal(err)
+			if err := NewStageExecutorWithRunner(b, nil, lookup, &fakeRemoteTarget{})(context.Background(), &run.Run{ID: "r", ProjectID: "p1"}, tc.stage, rep); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
 			}
 			if got := rep.Mode(); got != tc.want {
 				t.Fatalf("mode = %s, want %s", got, tc.want)

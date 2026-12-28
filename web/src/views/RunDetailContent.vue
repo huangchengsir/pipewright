@@ -1478,7 +1478,7 @@ function nodeClass(status: StepStatus): string {
               自取数据(不在冻结 run-detail DTO 内);无报告 → 不渲染。
               ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             -->
-            <TestReportPanel :run-id="run.id" />
+            <TestReportPanel :key="run.id + run.status" :run-id="run.id" />
 
             <!--
               ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

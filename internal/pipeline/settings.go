@@ -478,6 +478,18 @@ func (s *settingsService) createDefault(ctx context.Context, projectID string) (
 		if isForeignKeyErr(err) || errors.Is(err, configstate.ErrNotFound) {
 			return nil, ErrProjectNotFound
 		}
+		if errors.Is(err, configstate.ErrBusy) {
+			// 首次访问可能来自正在执行的 Webhook。保留运行期间的写保护，
+			// 并优先回读并发保存的设置，仍无记录时只返回内存默认值。
+			if readErr := tenancy.Check(ctx, s.db, "pipeline.read", "project", projectID); readErr != nil {
+				return nil, readErr
+			}
+			st, readErr := s.load(ctx, projectID)
+			if errors.Is(readErr, sql.ErrNoRows) {
+				return DefaultSettings(), nil
+			}
+			return st, readErr
+		}
 		return nil, fmt.Errorf("pipeline: insert default settings: %w", err)
 	}
 

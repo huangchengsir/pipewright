@@ -29,6 +29,7 @@ export class HttpError extends Error {
 }
 
 export interface HttpOptions extends RequestInit {
+  binaryResponse?: boolean
   /** Terminal lifetimes must finish on 401 instead of awaiting navigation forever. */
   throwOnUnauthorized?: boolean
   /** Disposed requests can finish without resetting the active session or navigating. */
@@ -104,6 +105,13 @@ async function request<T>(
 
   if (response.status === 204) {
     return undefined as T
+  }
+
+  if (response.ok && options.binaryResponse) {
+    if (response.headers.get('content-type') !== 'application/octet-stream') {
+      throw new HttpError(502, null, 'Unexpected delivery response')
+    }
+    return response as T
   }
 
   let body: unknown

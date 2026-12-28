@@ -23,6 +23,7 @@ func ProjectExecutionDigest(ctx context.Context, q configstate.DBTX, project str
 		`SELECT chain_json FROM project_environments WHERE project_id=?`,
 		`SELECT environment,var_key,value,is_secret,credential_id FROM environment_variables WHERE project_id=? ORDER BY environment,var_key`,
 		`SELECT enabled,dns_provider_id,base_domain FROM preview_configs WHERE project_id=?`,
+		`SELECT team_id,revision,payload FROM delivery_records WHERE project_id=? AND area='agent_policy' ORDER BY record_id`,
 	}
 	dataset := [][][]*string{}
 	for i, query := range queries {
@@ -66,6 +67,11 @@ func ProjectExecutionDigest(ctx context.Context, q configstate.DBTX, project str
 		}
 		if i == 0 && len(records) != 1 {
 			return "", ErrForbidden
+		}
+		// An upgrade must not invalidate existing SSH or local approvals.
+		// Once configured, changing or clearing the pool fences every trigger.
+		if i == len(queries)-1 && len(records) == 0 {
+			continue
 		}
 		dataset = append(dataset, records)
 	}

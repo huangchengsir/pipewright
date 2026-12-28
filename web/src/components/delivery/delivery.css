@@ -1,0 +1,253 @@
+.dl {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  --dl-line: 1px solid var(--color-border);
+}
+.dl :where(h2, h3, p) {
+  margin: 0;
+}
+.dl h2 {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.dl h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.dl :where(small, .muted) {
+  color: var(--color-dim);
+  font-size: 12px;
+}
+.dl :where(code, .mono) {
+  font:
+    12px/1.55 ui-monospace,
+    Consolas,
+    monospace;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dl .dl-bar,
+.dl .dl-actions,
+.dl-dialog > header,
+.dl-dialog > footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.dl .dl-bar,
+.dl-dialog > header {
+  justify-content: space-between;
+}
+.dl .dl-actions,
+.dl-dialog > footer {
+  justify-content: flex-end;
+}
+.dl button {
+  font-size: 12px;
+  min-height: 32px;
+}
+.dl .dl-actions > button,
+.dl-dialog > footer > button {
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 8px;
+}
+.dl-panel {
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  background: var(--color-card);
+  border: var(--dl-line);
+  border-radius: 14px;
+  min-width: 0;
+}
+.dl .dl-list {
+  display: grid;
+  min-width: 0;
+  max-height: min(56dvh, 540px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.dl .dl-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding: 14px 2px;
+  border-top: var(--dl-line);
+}
+.dl .dl-row > div:first-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.dl .dl-summary {
+  padding: 14px;
+  background: var(--color-inset);
+  border-radius: 9px;
+  display: grid;
+  gap: 8px;
+  max-height: 32dvh;
+  overflow: auto;
+}
+.dl .dl-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-dim);
+  font-size: 12px;
+}
+.dl .dl-tag:before {
+  content: "";
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+}
+.dl .dl-tag[data-state="is-ok"] {
+  color: var(--color-green);
+}
+.dl .dl-tag[data-state="is-wait"] {
+  color: var(--color-amber);
+}
+.dl .dl-tag[data-state="is-error"],
+.dl [role="alert"] {
+  color: var(--color-red);
+}
+.dl .dl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.dl .dl-field {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.dl .dl-field > input {
+  display: block;
+  width: 100%;
+  font-weight: 400;
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-card);
+  color: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  min-height: 36px;
+}
+.dl :focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.dl-dialog {
+  background: var(--color-card);
+  color: var(--color-text);
+  border: var(--dl-line);
+  border-radius: 16px;
+  padding: 0;
+  margin: auto;
+  width: min(540px, calc(100vw - 32px));
+  max-height: 88dvh;
+  box-shadow: 0 20px 70px #0003;
+}
+.dl-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.dl-dialog::backdrop {
+  background: rgb(9 17 34/0.48);
+  backdrop-filter: blur(3px);
+}
+.dl-dialog > header,
+.dl-dialog > footer {
+  padding: 14px 20px;
+}
+.dl-dialog > header {
+  border-bottom: var(--dl-line);
+}
+.dl-dialog > header button {
+  font-size: 22px;
+  line-height: 1;
+  border: 0;
+  background: transparent;
+  color: var(--color-dim);
+  width: 32px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dl-dialog > header button:hover {
+  background: var(--color-inset);
+}
+.dl-dialog > footer {
+  border-top: var(--dl-line);
+}
+.dl-dialog > .dl-body {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.dl-dialog > [role="alert"] {
+  padding: 0 20px 12px;
+}
+.dl-tabs {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  border-bottom: 1px solid var(--color-border);
+  margin-block: 12px;
+  flex-wrap: wrap;
+}
+.dl-tabs button {
+  cursor: pointer;
+  background: none;
+  color: var(--color-dim);
+  padding: 8px 2px;
+  font-size: 13px;
+  border: none;
+  border-bottom: 2px solid transparent;
+}
+.dl-tabs button[aria-pressed="true"] {
+  color: var(--color-primary);
+  border-color: currentColor;
+}
+@media (max-width: 620px) {
+  .dl .dl-grid {
+    grid-template-columns: 1fr;
+  }
+  .dl .dl-row {
+    align-items: start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .dl .dl-row > div:first-child {
+    flex-basis: 100%;
+  }
+  .dl .dl-actions {
+    justify-content: flex-start;
+  }
+  .dl-panel {
+    padding: 12px;
+  }
+  .dl-dialog > .dl-body {
+    padding: 16px;
+  }
+  .dl .dl-field > input {
+    font-size: 16px;
+  }
+}

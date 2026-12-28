@@ -363,6 +363,9 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 		if recorder.external != "" {
 			external = recorder.external
 		}
+		if _, agent := b.agentDriver(); agent && errors.Is(businessErr, runretry.ErrUnknown) {
+			external = "unknown"
+		}
 		status := run.StepSuccess
 		if businessErr != nil {
 			status = run.StepFailed

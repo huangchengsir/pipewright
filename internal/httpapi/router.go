@@ -32,6 +32,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/configdraft"
 	"github.com/huangchengsir/pipewright/internal/cron"
 	"github.com/huangchengsir/pipewright/internal/dbmigration"
+	"github.com/huangchengsir/pipewright/internal/delivery"
 	"github.com/huangchengsir/pipewright/internal/deploy"
 	"github.com/huangchengsir/pipewright/internal/dnsprovider"
 	"github.com/huangchengsir/pipewright/internal/environments"
@@ -75,6 +76,8 @@ const contextKeySession contextKey = 1
 type Option func(*options)
 
 type options struct {
+	delivery              *delivery.Service
+	agentEndpoint         http.Handler
 	workspace             *workspace.Service
 	productReleaseRoutes  func(chi.Router, audit.Recorder)
 	projectDisplayModeDB  *sql.DB
@@ -478,6 +481,7 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 	}
 
 	mountDatabaseRecovery(r, o.databaseMigration)
+	mountAgentTransport(r, &o)
 	r.Get("/healthz", handleHealthz)
 	// /version 公开只读:暴露构建版本元数据,供升级检查与运维探针使用(非敏感)。
 	r.Get("/version", handleVersion)
@@ -542,6 +546,9 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 		// 审计 Recorder(Story 1.4):传给既有敏感操作 handler,业务成功后追加审计行。
 		// 为 nil 时 handler 跳过审计(不阻断业务)。
 		aud := o.audit
+		if o.delivery != nil {
+			ar.Post("/delivery/{area}/{action}", deliveryHandler(o.delivery, aud))
+		}
 		mountReleaseGuard(ar, o.releaseGuard, svc, aud)
 		mcpTokens := NewMCPTokenHandlers(o.mcpTokens, aud)
 		ar.Get("/settings/mcp/tokens", mcpTokens.List)

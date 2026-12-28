@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"strconv"
 	"strings"
 	"time"
@@ -303,14 +304,20 @@ func (s *Service) load(ctx context.Context, q configstate.DBTX, pid string) (*do
 	if !s.opts.Runtime.Available || d.runner != "dag" || d.executor != "local_docker" {
 		d.applicability = "read_only"
 	}
-	var remote string
-	e = q.QueryRowContext(ctx, `SELECT runner_server_id FROM project_runners WHERE project_id=?`, pid).Scan(&remote)
-	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		return nil, e
-	}
-	if remote != "" {
-		d.executor = "remote"
+	policy, policyErr := agentpool.ReadPolicy(d.ctx, s.db, pid)
+	if policyErr != nil || policy.Pool != "" {
+		d.executor = "agent_pool"
 		d.applicability = "read_only"
+	} else {
+		var remote string
+		e = q.QueryRowContext(ctx, `SELECT runner_server_id FROM project_runners WHERE project_id=?`, pid).Scan(&remote)
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return nil, e
+		}
+		if remote != "" {
+			d.executor = "remote"
+			d.applicability = "read_only"
+		}
 	}
 	var raw string
 	e = q.QueryRowContext(ctx, `SELECT `+s.byteLength("spec_json")+` FROM pipeline_configs WHERE project_id=?`, pid).Scan(&n)

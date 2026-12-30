@@ -31,7 +31,10 @@ func TestNamespaceRemovalRequiresFullDiscovery(t *testing.T) {
 		}
 		groupList = append(groupList, object{"name": group, "versions": versions, "preferredVersion": versions[0]})
 	}
-	for _, mode := range []string{"deployments", "jobs", "ingresses", "rolebindings", "foos", "bars", "discovery denied", "invalid response", "cannot list", "missing verbs", "incomplete", "pagination", "clear"} {
+	for _, mode := range []string{
+		"deployments", "jobs", "ingresses", "rolebindings", "foos", "bars", "discovery denied", "invalid response", "cannot list", "missing verbs", "incomplete", "pagination", "clear",
+		"empty metadata", "missing items", "null untyped", "null wrong version", "null unversioned", "null incomplete", "null continuation", "null events",
+	} {
 		t.Run(mode, func(t *testing.T) {
 			deleted := false
 			ns := "/api/v1/namespaces/" + owner
@@ -79,8 +82,28 @@ func TestNamespaceRemovalRequiresFullDiscovery(t *testing.T) {
 					result = object{"items": []object{}}
 					if mode == kind || kind == "foos" && mode == "pagination" && req.URL.Query().Get("continue") == "more/+" {
 						result["items"] = []object{{"metadata": object{"name": "other", "uid": "other", "namespace": owner, "labels": object{ownerLabel: owner}}}}
+					} else if kind == "events" && mode == "null events" {
+						result = object{"kind": "PartialObjectMetadataList", "apiVersion": "meta.k8s.io/v1", "metadata": object{"resourceVersion": "651"}, "items": nil}
 					} else if kind == "foos" {
+						meta := object{"resourceVersion": "651"}
+						result = object{"kind": "PartialObjectMetadataList", "apiVersion": "meta.k8s.io/v1", "metadata": meta, "items": []object{}}
 						switch mode {
+						case "empty metadata", "null untyped", "null wrong version", "null unversioned", "null incomplete", "null continuation":
+							result["items"] = nil
+							switch mode {
+							case "null untyped":
+								delete(result, "kind")
+							case "null wrong version":
+								result["apiVersion"] = "example.test/v1"
+							case "null unversioned":
+								delete(meta, "resourceVersion")
+							case "null incomplete":
+								meta["remainingItemCount"] = 1
+							case "null continuation":
+								meta["continue"] = "token"
+							}
+						case "missing items":
+							delete(result, "items")
 						case "pagination":
 							result["metadata"] = object{"continue": "more/+"}
 						case "cannot list":
@@ -96,7 +119,7 @@ func TestNamespaceRemovalRequiresFullDiscovery(t *testing.T) {
 			nsRecord := resource("namespaces", owner, "")
 			nsRecord.ID = "original"
 			err := k.remove(context.Background(), owner, nsRecord)
-			if mode == "clear" {
+			if mode == "clear" || mode == "empty metadata" {
 				if !deleted || err != nil {
 					t.Fatal(deleted, err)
 				}

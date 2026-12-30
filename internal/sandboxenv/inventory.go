@@ -2,6 +2,7 @@ package sandboxenv
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"slices"
@@ -101,12 +102,29 @@ type inventoryObject struct {
 	InvolvedObject, Regarding struct{ UID string }
 }
 type inventoryList struct {
-	events   bool
-	Metadata struct {
+	events           bool
+	Kind, APIVersion string
+	Metadata         struct {
+		ResourceVersion    string
 		Continue           string
 		RemainingItemCount *int64
 	}
-	Items []inventoryObject
+	Items json.RawMessage
+}
+
+func (l inventoryList) objects() ([]inventoryObject, error) {
+	// Kubernetes can encode an empty PartialObjectMetadataList as items:null.
+	// Never infer an empty collection from an omitted field or an event list.
+	if string(l.Items) == "null" && !l.events && l.Kind == "PartialObjectMetadataList" &&
+		l.APIVersion == "meta.k8s.io/v1" && strings.TrimSpace(l.Metadata.ResourceVersion) != "" &&
+		l.Metadata.Continue == "" {
+		return []inventoryObject{}, nil
+	}
+	var items []inventoryObject
+	if err := json.Unmarshal(l.Items, &items); err != nil || items == nil {
+		return nil, errShared
+	}
+	return items, nil
 }
 
 func (a apiCollection) expected(owner string, obj inventoryObject, records []Resource) bool {
@@ -167,10 +185,14 @@ func (k *kube) inventory(ctx context.Context, owner string, records []Resource) 
 				return errShared
 			}
 			list := inventoryList{events: api.name == "events" && (api.group == "" || api.group == "events.k8s.io")}
-			if _, e := k.call(ctx, "GET", next, nil, &list); e != nil || list.Items == nil {
+			if _, e := k.call(ctx, "GET", next, nil, &list); e != nil {
 				return errShared
 			}
-			for _, obj := range list.Items {
+			items, err := list.objects()
+			if err != nil {
+				return err
+			}
+			for _, obj := range items {
 				if !api.expected(owner, obj, records) {
 					return errShared
 				}

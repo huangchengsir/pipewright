@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -193,6 +194,23 @@ func extractStatic(src io.Reader, dir string) (string, error) {
 	defer index.Close()
 	hash := indexHash(index)
 	if hash == "" {
+		return "", bundle.ErrInstall
+	}
+	// The installer may have umask 077 while the read-only web server uses
+	// a different UID. Normalize only validated public assets in the private
+	// staging tree. Never change the process umask or the site state directory.
+	if err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || name == "." {
+			return err
+		}
+		if entry.IsDir() {
+			return root.Chmod(name, 0755)
+		}
+		if !entry.Type().IsRegular() {
+			return bundle.ErrInstall
+		}
+		return root.Chmod(name, 0644)
+	}); err != nil {
 		return "", bundle.ErrInstall
 	}
 	return hash, nil

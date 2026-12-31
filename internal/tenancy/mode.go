@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	ErrExplicitModeRequired = errors.New("tenancy: previously enabled instances require explicit PIPEWRIGHT_MULTI_TENANT=true or false")
+	ErrExplicitModeRequired = errors.New("tenancy: previously enabled instances require explicit PIPEWRIGHT_MULTI_TENANT=true or false (or --multi-tenant=true|false)")
 	ErrUnfinishedOperations = errors.New("tenancy: mode change requires all operations and external receipts to finish")
 	ErrNotReady             = errors.New("tenancy: authorization coverage is not ready for activation")
 	ErrConflict             = errors.New("tenancy: state changed; reload before retry")

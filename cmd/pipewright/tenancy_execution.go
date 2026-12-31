@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"github.com/huangchengsir/pipewright/internal/build"
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/httpapi"
@@ -227,7 +228,10 @@ func (c *runAccessCompiler) prepareCandidate(ctx context.Context, projectID stri
 			return nil, e
 		}
 		snapshot.RunnerRefs["serverId"] = remote.RunnerServerID
-		if trial != nil && remote.RunnerServerID != "" {
+		if e = agentpool.Freeze(preparation, c.db, projectID, snapshot.RunnerRefs); e != nil {
+			return nil, e
+		}
+		if trial != nil && (remote.RunnerServerID != "" || snapshot.RunnerRefs[agentpool.Ref] != "") {
 			return nil, library.ErrUnsafeTrialGraph
 		}
 	}
@@ -378,6 +382,12 @@ func (c *runAccessCompiler) planPermissions(ctx context.Context, proj *project.P
 		}
 	}
 	add("credential.use", proj.CredentialID, "")
+	if snap.RunnerRefs[agentpool.Ref] != "" {
+		if err := tenancy.Check(ctx, c.db, "agent.use", "project", proj.ID); err != nil {
+			return nil, err
+		}
+		add("agent.use", proj.ID, "")
+	}
 	active := *settings
 	active.Environments = nil
 	for _, env := range settings.Environments {

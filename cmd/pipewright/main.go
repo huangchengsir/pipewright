@@ -24,6 +24,7 @@ import (
 	"time"
 
 	root "github.com/huangchengsir/pipewright"
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"github.com/huangchengsir/pipewright/internal/ai"
 	"github.com/huangchengsir/pipewright/internal/anomaly"
 	"github.com/huangchengsir/pipewright/internal/approval"
@@ -40,6 +41,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/cron"
 	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/dbmigration"
+	"github.com/huangchengsir/pipewright/internal/delivery"
 	"github.com/huangchengsir/pipewright/internal/deploy"
 	"github.com/huangchengsir/pipewright/internal/deployattempt"
 	"github.com/huangchengsir/pipewright/internal/dnsprovider"
@@ -55,6 +57,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/metrics"
 	"github.com/huangchengsir/pipewright/internal/notify"
 	"github.com/huangchengsir/pipewright/internal/oauth"
+	"github.com/huangchengsir/pipewright/internal/offline"
 	"github.com/huangchengsir/pipewright/internal/onboarding"
 	"github.com/huangchengsir/pipewright/internal/opschat"
 	"github.com/huangchengsir/pipewright/internal/pacloader"
@@ -71,6 +74,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/runner"
 	"github.com/huangchengsir/pipewright/internal/runretry"
+	"github.com/huangchengsir/pipewright/internal/sandboxenv"
 	"github.com/huangchengsir/pipewright/internal/store"
 	"github.com/huangchengsir/pipewright/internal/target"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
@@ -542,6 +546,7 @@ func runPlatform() (restart func()) {
 	// 才回退旧版固定流程(clone→对仓库根 docker build→deploy,无视可视化流水线)。
 	// PIPEWRIGHT_RUNNER=dag 仍受支持(向后兼容);未设或任意非 legacy 值一律 = dag。
 	// DAG 模式探测不到容器 CLI(docker)时优雅回退 stub(现有逻辑,NFR-10)。
+	agentSvc := agentpool.New(st.DB, os.Getenv("PIPEWRIGHT_AGENT_ENABLED") == "1")
 	var runnerOpts []run.PoolOption
 	onboardingCapabilities := onboarding.Capabilities{Runtime: onboarding.RuntimeStub, VaultConfigured: masterKey != nil,
 		RepositoryOverride: strings.EqualFold(strings.TrimSpace(os.Getenv("PIPEWRIGHT_PAC_RUNTIME")), "1")}
@@ -557,7 +562,7 @@ func runPlatform() (restart func()) {
 		// 「需要审批」通知 + 签名审批链接(signer/PUBLIC_URL 未配则跳过通知,门行为不变)。
 		approvalNotifier := httpapi.NewApprovalNotifier(notifySvc, approvalSigner, strings.TrimSpace(os.Getenv("PIPEWRIGHT_PUBLIC_URL")), runSvc)
 		dagOpts = append(dagOpts, dagrun.WithGate(httpapi.NewApprovalGate(runSvc, approvalCoord, approvalStore, approvalNotifier)))
-		if b, berr := build.NewBuilder(projectSvc, pipelineSettingsSvc, credVault, build.WithArtifactStore(artStore), build.WithArtifactLister(runSvc.ListArtifacts), build.WithImageGC(os.Getenv("PIPEWRIGHT_NO_IMAGE_GC") != "1"), build.WithCommitRecorder(func(ctx context.Context, runID, commit string) { _ = runSvc.SetCommit(ctx, runID, commit) }), build.WithSourceCommitBinder(func(ctx context.Context, runID, commit string) error {
+		if b, berr := build.NewBuilder(projectSvc, pipelineSettingsSvc, credVault, build.WithAgentPool(agentSvc), build.WithArtifactStore(artStore), build.WithArtifactLister(runSvc.ListArtifacts), build.WithImageGC(os.Getenv("PIPEWRIGHT_NO_IMAGE_GC") != "1"), build.WithCommitRecorder(func(ctx context.Context, runID, commit string) { _ = runSvc.SetCommit(ctx, runID, commit) }), build.WithSourceCommitBinder(func(ctx context.Context, runID, commit string) error {
 			if err := runSvc.SetCommit(ctx, runID, commit); err != nil {
 				return err
 			}
@@ -709,7 +714,7 @@ func runPlatform() (restart func()) {
 	}
 
 	pool := run.NewWorkerPool(runSvc,
-		append(runnerOpts,
+		append(runnerOpts, run.WithAgentGuard(agentSvc.Guard(retryBindings.real && !onboardingCapabilities.Legacy)),
 			run.WithRetryRuntime(releaseRetryRuntime{Service: retrySvc, releases: kubernetesSvc, owner: kubernetesProcessOwner}),
 			run.WithDiagnoseHook(httpapi.NewDiagnoseHook(runSvc, aiSvc, secretSrc)),
 			// per-run 日志脱敏:每个 run 构建登记了该 run 真实凭据的 Masker(红线修)。
@@ -895,8 +900,16 @@ func runPlatform() (restart func()) {
 		ready: masterKey != nil && targetCaptureAvailable && pool != nil && retryBindings.real && !onboardingCapabilities.Legacy,
 	}
 	productReleases := productrelease.New(st.DB, releaseController, releaseController)
+	agentSvc.SetRuntimeAvailable(retryBindings.real && !onboardingCapabilities.Legacy)
+	envSvc := sandboxenv.New(os.Getenv("PIPEWRIGHT_SANDBOX_CONFIG"), st.DB, projectSvc, workspaceSvc, refsLister, credVault, targetSvc).WithPRChecker(previewChecker)
+	go envSvc.Run(releaseDispatchCtx)
+	offlineSvc := offline.New(st.DB, artStore, cfg.DataDir, productReleases, func(ctx context.Context, id string) error {
+		return tenancy.Check(ctx, st.DB, "offline.read", "project", id)
+	})
+	deliverySvc := &delivery.Service{DB: st.DB, Agents: agentSvc, Environments: envSvc, Offline: offlineSvc}
 	mcpHandler, err := httpapi.NewMCPHandler(mcpTokens, pmcp.Dependencies{
-		Projects: projectSvc, Workspace: workspaceSvc, Pipelines: pipelineSvc, Runs: runSvc, Parameters: parameterSvc, Audit: auditRec, Masker: auditMasker, Configs: configDrafts, RegisterSecrets: registerConfigSecrets,
+		DeliverySummary: deliverySvc.Summary,
+		Projects:        projectSvc, Workspace: workspaceSvc, Pipelines: pipelineSvc, Runs: runSvc, Parameters: parameterSvc, Audit: auditRec, Masker: auditMasker, Configs: configDrafts, RegisterSecrets: registerConfigSecrets,
 	}, httpapi.MCPHTTPOptions{AllowedHosts: strings.Split(os.Getenv("PIPEWRIGHT_MCP_ALLOWED_HOSTS"), ",")})
 	if err != nil {
 		log.Fatalf("configure MCP: %v", err)
@@ -908,7 +921,7 @@ func runPlatform() (restart func()) {
 	go terminalManager.Run(terminalCtx)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           access.Guard(httpapi.New(webFS, access.authenticator, httpapi.WithTenancyAccounts(access.accounts), httpapi.WithTenancyRepository(access.repository), httpapi.WithDatabaseMigration(migrationRuntime), httpapi.WithSelfUpdate(selfUpdater), httpapi.WithReleaseSources(releaseSources, releaseSourceSettings), httpapi.WithKubernetes(kubernetesSvc, kubernetesController), httpapi.WithKubernetesReleases(kubernetesReleases, kubernetesProcessOwner), httpapi.WithKubernetesRollback((kubernetesRollbackCoordinator{db: st.DB, releases: kubernetesSvc, controller: kubernetesReleases, retries: retrySvc, runs: runSvc, targets: targetSvc, owner: kubernetesProcessOwner}).Start), httpapi.WithOnboarding(onboarding.New(st.DB, onboardingCapabilities)), httpapi.WithVault(credVault), httpapi.WithProjects(projectSvc), httpapi.WithProjectDisplayMode(st.DB), httpapi.WithWorkspace(workspaceSvc), httpapi.WithProductReleases(productReleases), httpapi.WithTriggers(triggerSvc), httpapi.WithPipelines(pipelineSvc), httpapi.WithPipelineSettings(pipelineSettingsSvc), httpapi.WithRuns(runSvc, pool), httpapi.WithRunRetry(retrySvc), httpapi.WithWebhooks(webhookReceiver), httpapi.WithAudit(auditRec), legacyAccountOption, httpapi.WithPlatformLogin(platformLogin), httpapi.WithAISettings(aiSvc), httpapi.WithAIGenerate(repoAnalyzer), httpapi.WithRunDiff(runDiffer), httpapi.WithSource(sourceReader), httpapi.WithRefs(refsLister), httpapi.WithArtifactStore(artStore), httpapi.WithServers(targetSvc), httpapi.WithTerminalHTTP(terminalManager), httpapi.WithRunnerConfig(runnerSvc), httpapi.WithDeploy(deploySvc), httpapi.WithReleaseGuard(guardSvc), httpapi.WithNotifications(notifySvc), httpapi.WithRetention(retentionSvc), httpapi.WithIntegrationZone(integrationZones), httpapi.WithProxy(proxySvc), httpapi.WithDNSProviders(dnsSvc), httpapi.WithPreviewEnvs(previewSvc), httpapi.WithDiagnosisFeedback(feedbackSvc), httpapi.WithAnomaly(anomalySvc), httpapi.WithAnomalyConfig(int(anomalyInterval.Seconds()), int(anomalyCooldown.Seconds())), httpapi.WithMetricsHistory(metricsHist), httpapi.WithSecretSource(secretSrc), httpapi.WithOAuth(oauthSvc), httpapi.WithCron(cronSvc), httpapi.WithChain(chainSvc), httpapi.WithApprovals(approvalCoord, approvalStore), httpapi.WithApprovalLinks(approvalSigner), httpapi.WithConcurrency(concurrencySvc), httpapi.WithParameters(parameterSvc), httpapi.WithPromotion(promotionStore), httpapi.WithEnvironments(environmentsSvc), httpapi.WithDoraMetrics(doraMetricsSvc), httpapi.WithTemplates(templateSvc), httpapi.WithVariableGroups(varGroupSvc), httpapi.WithCustomNodes(customNodeSvc), httpapi.WithCustomNodeRollout(customNodeRollout, reusableNodeTrialController{compiler: executionAccess, rollout: customNodeRollout, runs: runSvc}), httpapi.WithOpsChat(opsChatSvc), httpapi.WithMCP(mcpHandler, mcpTokens), httpapi.WithConfigManagement(st.DB, configDrafts, configApplyEnabled))),
+		Handler:           access.Guard(httpapi.New(webFS, access.authenticator, httpapi.WithTenancyAccounts(access.accounts), httpapi.WithTenancyRepository(access.repository), httpapi.WithDatabaseMigration(migrationRuntime), httpapi.WithSelfUpdate(selfUpdater), httpapi.WithReleaseSources(releaseSources, releaseSourceSettings), httpapi.WithKubernetes(kubernetesSvc, kubernetesController), httpapi.WithKubernetesReleases(kubernetesReleases, kubernetesProcessOwner), httpapi.WithKubernetesRollback((kubernetesRollbackCoordinator{db: st.DB, releases: kubernetesSvc, controller: kubernetesReleases, retries: retrySvc, runs: runSvc, targets: targetSvc, owner: kubernetesProcessOwner}).Start), httpapi.WithOnboarding(onboarding.New(st.DB, onboardingCapabilities)), httpapi.WithVault(credVault), httpapi.WithProjects(projectSvc), httpapi.WithProjectDisplayMode(st.DB), httpapi.WithWorkspace(workspaceSvc), httpapi.WithProductReleases(productReleases), httpapi.WithTriggers(triggerSvc), httpapi.WithPipelines(pipelineSvc), httpapi.WithPipelineSettings(pipelineSettingsSvc), httpapi.WithRuns(runSvc, pool), httpapi.WithRunRetry(retrySvc), httpapi.WithWebhooks(webhookReceiver), httpapi.WithAudit(auditRec), legacyAccountOption, httpapi.WithPlatformLogin(platformLogin), httpapi.WithAISettings(aiSvc), httpapi.WithAIGenerate(repoAnalyzer), httpapi.WithRunDiff(runDiffer), httpapi.WithSource(sourceReader), httpapi.WithRefs(refsLister), httpapi.WithArtifactStore(artStore), httpapi.WithServers(targetSvc), httpapi.WithTerminalHTTP(terminalManager), httpapi.WithDelivery(deliverySvc, agentSvc), httpapi.WithRunnerConfig(runnerSvc), httpapi.WithDeploy(deploySvc), httpapi.WithReleaseGuard(guardSvc), httpapi.WithNotifications(notifySvc), httpapi.WithRetention(retentionSvc), httpapi.WithIntegrationZone(integrationZones), httpapi.WithProxy(proxySvc), httpapi.WithDNSProviders(dnsSvc), httpapi.WithPreviewEnvs(previewSvc), httpapi.WithDiagnosisFeedback(feedbackSvc), httpapi.WithAnomaly(anomalySvc), httpapi.WithAnomalyConfig(int(anomalyInterval.Seconds()), int(anomalyCooldown.Seconds())), httpapi.WithMetricsHistory(metricsHist), httpapi.WithSecretSource(secretSrc), httpapi.WithOAuth(oauthSvc), httpapi.WithCron(cronSvc), httpapi.WithChain(chainSvc), httpapi.WithApprovals(approvalCoord, approvalStore), httpapi.WithApprovalLinks(approvalSigner), httpapi.WithConcurrency(concurrencySvc), httpapi.WithParameters(parameterSvc), httpapi.WithPromotion(promotionStore), httpapi.WithEnvironments(environmentsSvc), httpapi.WithDoraMetrics(doraMetricsSvc), httpapi.WithTemplates(templateSvc), httpapi.WithVariableGroups(varGroupSvc), httpapi.WithCustomNodes(customNodeSvc), httpapi.WithCustomNodeRollout(customNodeRollout, reusableNodeTrialController{compiler: executionAccess, rollout: customNodeRollout, runs: runSvc}), httpapi.WithOpsChat(opsChatSvc), httpapi.WithMCP(mcpHandler, mcpTokens), httpapi.WithConfigManagement(st.DB, configDrafts, configApplyEnabled))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// WriteTimeout 置 0:SSE 长连接(/api/runs/{id}/events)不可被写超时切断;

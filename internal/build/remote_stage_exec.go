@@ -43,6 +43,14 @@ type remoteExec interface {
 // NewStageExecutorWithRunner 返回「按项目 runner 配置派发本地/远程」的阶段执行器。
 // lookup 或 tgt 为 nil → 退化为纯本地(NewStageExecutor)。
 func NewStageExecutorWithRunner(b *Builder, reportSink TestReportSink, lookup RunnerLookup, tgt remoteExec) dagrun.StageExecutor {
+	fallback := legacyStageExecutor(b, reportSink, lookup, tgt)
+	if b.agents == nil {
+		return fallback
+	}
+	return b.withAgentRouting(reportSink, fallback)
+}
+
+func legacyStageExecutor(b *Builder, reportSink TestReportSink, lookup RunnerLookup, tgt remoteExec) dagrun.StageExecutor {
 	local := NewStageExecutor(b, reportSink)
 	if lookup == nil || tgt == nil {
 		return func(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter) error {

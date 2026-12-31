@@ -58,6 +58,7 @@ type AuditWriter interface {
 type VerifyFunc func(context.Context) (*auth.MCPToken, error)
 
 type Dependencies struct {
+	DeliverySummary func(context.Context, string, string) (any, error)
 	Workspace       WorkspaceReader
 	BindToken       func(context.Context, *auth.MCPToken) (context.Context, error)
 	Configs         *configdraft.Service
@@ -192,6 +193,20 @@ func NewServer(d Dependencies, verify VerifyFunc, requestContexts ...context.Con
 		}
 		return map[string]any{"projects": items, "page": in.Page, "hasMore": end < len(ids), "untrustedData": true}, nil
 	})
+	if d.DeliverySummary != nil {
+		for _, area := range []string{"agents", "env", "offline"} {
+			addTool(s, "delivery_"+area+"_status", true, schema(projectFields, "projectId"), verify, d.RegisterSecrets, func(ctx context.Context, t *auth.MCPToken, in ProjectInput) (any, error) {
+				if !t.Allows(in.ProjectID, false) {
+					return nil, ErrUnavailable
+				}
+				res, err := d.DeliverySummary(ctx, in.ProjectID, area)
+				if err != nil {
+					return nil, ErrUnavailable
+				}
+				return res, nil
+			})
+		}
+	}
 	addTool(s, "pipeline_get", true, schema(projectFields, "projectId"), verify, d.RegisterSecrets, func(ctx context.Context, t *auth.MCPToken, in ProjectInput) (any, error) {
 		if !t.Allows(in.ProjectID, false) {
 			return nil, auth.ErrMCPForbidden

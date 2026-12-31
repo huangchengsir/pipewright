@@ -43,6 +43,11 @@ import ErrorState from "../components/ui/ErrorState.vue";
 import SkeletonBlock from "../components/ui/SkeletonBlock.vue";
 import AppSelect from "../components/ui/AppSelect.vue";
 
+import SandboxPanel from '../components/delivery/SandboxPanel.vue'
+import {useDeliveryText} from '../components/delivery/text'
+import {usePermission} from '../composables/usePermission'
+const {t:dt}=useDeliveryText()
+const showSandbox=ref(false)
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
@@ -93,6 +98,8 @@ const projectId = computed<string>(() => {
   const p = route.query.projectId;
   return typeof p === "string" ? p : "";
 });
+const {allowed:canViewSandbox}=usePermission(()=>({action:'sandbox.read',resourceId:projectId.value}))
+const sandboxActive=computed(()=>showSandbox.value && canViewSandbox.value && !!projectId.value)
 function selectProject(id: string): void {
   void router.replace({ query: id ? { ...route.query, projectId: id } : {} });
 }
@@ -295,7 +302,7 @@ async function reclaim(env: PreviewEnv): Promise<void> {
 
 <template>
   <div class="pvb">
-    <header class="pvb__header">
+    <header v-if="!sandboxActive" class="pvb__header">
       <div class="pvb__title-wrap">
         <span class="pvb__eyebrow">
           <NIcon :size="13"><Rocket /></NIcon>
@@ -332,7 +339,7 @@ async function reclaim(env: PreviewEnv): Promise<void> {
           @update:model-value="selectProject"
         />
       </label>
-      <div v-if="loadState === 'loaded' && envs.length > 0" class="pvb__stats">
+      <div v-if="!sandboxActive && loadState === 'loaded' && envs.length > 0" class="pvb__stats">
         <span class="pvb__stat pvb__stat--active">
           <span class="pvb__stat-dot" aria-hidden="true" />
           {{ t("previewEnvs.board.activeCount", { n: activeCount }) }}
@@ -343,6 +350,12 @@ async function reclaim(env: PreviewEnv): Promise<void> {
       </div>
     </div>
 
+    <div v-if="canViewSandbox && projectId" class="dl-tabs">
+      <button type="button" :aria-pressed="!sandboxActive" @click="showSandbox=false">{{dt('prPreview')}}</button>
+      <button type="button" :aria-pressed="sandboxActive" @click="showSandbox=true">{{dt('sandbox')}}</button>
+    </div>
+    <SandboxPanel v-if="sandboxActive" :key="permissions.activeTeam+':'+projectId" :project-id="projectId" />
+    <template v-else>
     <!-- 首屏骨架 -->
     <div v-if="loadState === 'loading'" class="pvb__grid" aria-busy="true">
       <SkeletonBlock v-for="n in 3" :key="n" :height="148" width="100%" />
@@ -475,6 +488,7 @@ async function reclaim(env: PreviewEnv): Promise<void> {
       <NIcon :size="13" class="pvb__foot-ic"><Rocket /></NIcon>
       {{ t("previewEnvs.board.footNote") }}
     </p>
+    </template>
   </div>
 </template>
 

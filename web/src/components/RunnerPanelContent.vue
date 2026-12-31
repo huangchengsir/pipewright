@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PoolSelection from './delivery/PoolSelection.vue'
 /**
  * RunnerPanel — 远程构建 runner 选择(FR-8-14 续).
  *
@@ -25,6 +26,9 @@ const loadState = ref<LoadState>('idle')
 const loadError = ref('')
 
 const servers = ref<Server[]>([])
+const poolSelected=ref(false)
+const savedServer=ref('')
+const loadedFor=ref('')
 const selected = ref('') // '' = 本地构建
 const saveSubmitting = ref(false)
 const saveBanner = ref('')
@@ -41,6 +45,7 @@ const revisionSync = useProjectConfigRevisionParticipant({
 let loadGeneration = 0
 async function load(): Promise<void> {
   if (!scope.active()) return
+  loadedFor.value=''
   const generation = ++loadGeneration
   const id = props.projectId
   const initial = revisionSync.isInitialRead(id)
@@ -52,6 +57,8 @@ async function load(): Promise<void> {
     if (initial && !revisionSync.canAcceptInitialRead()) return
     configRevision.value = configRevisionOf(cfg)
     selected.value = cfg.runnerServerId
+    savedServer.value = cfg.runnerServerId
+    loadedFor.value = id
     servers.value = srv
     loadState.value = 'idle'
   } catch (err) {
@@ -75,6 +82,7 @@ async function handleSave(): Promise<void> {
     revisionSync.committed(previousRevision, cfg, id)
     configRevision.value = configRevisionOf(cfg)
     selected.value = cfg.runnerServerId
+    savedServer.value=selected.value
     saveSuccess.value = true
     saveBanner.value = selected.value ? t('projectPanels.runner.setRemote') : t('projectPanels.runner.setLocal')
   } catch (err) {
@@ -111,9 +119,10 @@ watch(() => props.projectId, load)
       <span class="card-sub">{{ t('projectPanels.runner.sub') }}</span>
     </div>
     <div class="card-body card-body--pad">
+      <PoolSelection :key="projectId" :project-id="projectId" :legacy="savedServer ? (servers.find(s=>s.id===savedServer)?.name || savedServer) : t('projectPanels.runner.optionLocal')" :can-edit="canEdit && !saveSubmitting && loadedFor===projectId" @selected="poolSelected=$event" @changed="load" />
       <p v-if="loadState === 'loading'" class="runner-loading">{{ t('projectPanels.runner.loading') }}</p>
       <p v-else-if="loadState === 'error'" class="runner-error" role="alert">{{ loadError }}</p>
-      <template v-else>
+      <template v-else-if="!poolSelected">
         <label class="runner-field-label" for="runner-select">{{ t('projectPanels.runner.whereLabel') }}</label>
         <select id="runner-select" v-model="selected" class="runner-select" @change="saveSuccess = false" :disabled="!canEdit">
           <option value="">{{ t('projectPanels.runner.optionLocal') }}</option>

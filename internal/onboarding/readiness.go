@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"strings"
 
 	"github.com/huangchengsir/pipewright/internal/dagrun"
@@ -75,7 +76,13 @@ func (s *Service) prepare(ctx context.Context, p projectRecord, cfg *pipeline.Co
 		add("pipeline_invalid", pipeline.ScopeCanvas)
 	}
 	remote := false
-	if !s.capabilities.Legacy && s.capabilities.Runtime != RuntimeStub {
+	policy, policyErr := agentpool.ReadPolicy(ctx, s.db, p.ID)
+	if policyErr != nil || policy.Pool != "" {
+		// The previously selected SSH host is dormant. Do not infer readiness from it.
+		remote = true
+		out.Runtime = RuntimeUnknown
+		unknown("runner_unavailable", pipeline.ScopeVars)
+	} else if !s.capabilities.Legacy && s.capabilities.Runtime != RuntimeStub {
 		var serverID string
 		err := s.db.QueryRowContext(ctx, `SELECT runner_server_id FROM project_runners WHERE project_id = ?`, p.ID).Scan(&serverID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {

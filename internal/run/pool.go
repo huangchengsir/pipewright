@@ -39,8 +39,9 @@ const maxConcurrentNotifies = 4
 // 否则保持 queued 留在队列,待某运行收尾释放槽位后重扫(FIFO 序;某项目满则跳过该项目的
 // 后续运行继续放行其它项目,避免队头阻塞拖垮全局吞吐)。计数器经 mu 串行化(并发正确)。
 type WorkerPool struct {
-	svc    *service
-	runner Runner
+	svc        *service
+	runner     Runner
+	agentGuard func(context.Context, string) error
 
 	// 待调度 FIFO:Enqueue 追加 runID,dispatcher 按序做准入并出队。受 mu 保护。
 	pending []string
@@ -94,6 +95,12 @@ type WorkerPool struct {
 
 // PoolOption 配置 WorkerPool。
 type PoolOption func(*WorkerPool)
+
+// WithAgentGuard keeps a saved pool selection from falling through to
+// another executor if the control plane restarts with Agents disabled.
+func WithAgentGuard(guard func(context.Context, string) error) PoolOption {
+	return func(p *WorkerPool) { p.agentGuard = guard }
+}
 
 // WithConcurrency 设置并发上限(<1 时用默认)。
 func WithConcurrency(n int) PoolOption {
@@ -524,6 +531,12 @@ func (p *WorkerPool) execute(runID string) {
 	}
 
 	runCtx, err = p.svc.prepareRetryAttempt(runCtx, runID)
+	if err == nil && p.agentGuard != nil {
+		if err = p.agentGuard(runCtx, r.ProjectID); err != nil {
+			_ = sink.Log(runCtx, "stderr", -1, "Agent: "+err.Error())
+			_ = sink.SetFailureLog(runCtx, "Agent: "+err.Error())
+		}
+	}
 	var runErr error
 	if err != nil {
 		// No external work starts if a recovery cannot open its original inputs.

@@ -68,6 +68,14 @@ func (b *Builder) runScriptAttempt(ctx context.Context, driver Driver, onLine fu
 
 	// env:非 secret → 明文 K=V;secret → vault.Reveal 明文 K=V(注入容器,绝不回显值)。
 	// 复用与构建变量同款拆分(buildArgs):secret 明文即取即用,脱敏由 per-run Masker 兜底。
+	if _, agent := b.agentDriver(); agent {
+		for _, v := range step.Env {
+			if v.Secret || v.CredentialID != "" {
+				onLine("stderr", "Agent: 禁止转发保险库凭据，请移除本步骤的敏感变量")
+				return ErrBuildFailed
+			}
+		}
+	}
 	env := b.buildEnv(ctx, step.Env)
 
 	// 容器内工作目录:挂载点 + 可选相对子目录(WorkDir)。WorkDir 经 join 去穿越,落在挂载点内。
@@ -151,7 +159,15 @@ func (b *Builder) runScriptStepWithOpts(ctx context.Context, sink run.StepSink, 
 		if step.TimeoutSeconds > 0 {
 			attemptCtx, cancel = context.WithTimeout(ctx, time.Duration(step.TimeoutSeconds)*time.Second)
 		}
+		if _, agent := b.agentDriver(); agent {
+			attemptCtx = context.WithValue(attemptCtx, agentAttempt{}, attempt)
+		}
 		err := b.runScriptStep(attemptCtx, sink, ordinal, step, workspace, cache...)
+		if _, agent := b.agentDriver(); agent && errors.Is(err, runretry.ErrUnknown) {
+			cancel()
+			onLine("stderr", "Agent 执行结果尚未确认，已停止自动重试")
+			return err
+		}
 		timedOut := step.TimeoutSeconds > 0 && errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 		cancel()
 

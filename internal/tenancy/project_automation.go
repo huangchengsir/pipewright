@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/authz"
@@ -32,6 +33,27 @@ func ApproveProjectAutomation(ctx context.Context, db *sql.DB, kind, id, project
 		return err
 	}
 	permissions := []AutomationPermission{{Action: "run.start", ProjectID: project}}
+	if kind != "preview" {
+		var raw string
+		err = q.QueryRowContext(ctx, `SELECT payload FROM delivery_records WHERE team_id=? AND project_id=? AND area='agent_policy'`, request.teamID, project).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			var selection struct {
+				Pool string `json:"pool"`
+			}
+			if json.Unmarshal([]byte(raw), &selection) != nil {
+				return ErrInvalidInput
+			}
+			if selection.Pool != "" {
+				if err = Check(ctx, db, "agent.use", "project", project); err != nil {
+					return err
+				}
+				permissions = append(permissions, AutomationPermission{Action: "agent.use", ResourceID: project})
+			}
+		}
+	}
 	if kind == "preview" {
 		if err = Check(ctx, db, "preview.provision", "project", project); err != nil {
 			return err

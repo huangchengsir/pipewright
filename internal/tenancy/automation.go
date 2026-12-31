@@ -46,7 +46,7 @@ type automationRecord struct {
 
 func validAutomationSource(kind, id, digest string) bool {
 	switch kind {
-	case "anomaly_rule", "trigger", "cron", "chain", "preview", "notification", "server_metrics", "integration":
+	case "anomaly_rule", "trigger", "cron", "chain", "preview", "notification", "server_metrics", "integration", "sandbox":
 	default:
 		return false
 	}
@@ -117,7 +117,7 @@ func ApproveAutomation(ctx context.Context, db *sql.DB, kind, id, project, diges
 			if !known {
 				return ErrForbidden
 			}
-			resource, e := automationResource(ctx, q, request.teamID, project, request.actor.UserID, permission)
+			resource, e := sourcePermissionResource(ctx, q, kind, request.teamID, project, request.actor.UserID, permission)
 			if e != nil {
 				return e
 			}
@@ -151,7 +151,7 @@ func ApproveAutomation(ctx context.Context, db *sql.DB, kind, id, project, diges
 			permission.Action = definition.ReadAction
 		}
 	}
-	if kind == "trigger" || kind == "cron" || kind == "chain" || kind == "preview" || kind == "server_metrics" {
+	if kind == "trigger" || kind == "cron" || kind == "chain" || kind == "preview" || kind == "server_metrics" || kind == "sandbox" {
 		envelope.ResourceVersions, err = captureAutomationResourceVersions(ctx, q, envelope.Permissions)
 		if err != nil {
 			return err
@@ -216,6 +216,32 @@ func AutomationContext(ctx context.Context, db *sql.DB, kind, id, digest string,
 	cap.user, cap.team = record.user, record.team
 	return out, nil
 }
+
+// A sandbox spans a fixed set of applications within one team. Bind each
+// application's cleanup and read prerequisites to its own project identity.
+// Unlike ordinary automation, even an instance administrator cannot extend a
+// sandbox capability to another tenant or approve unrelated actions.
+func sourcePermissionResource(ctx context.Context, q configstate.DBTX, source, team, project, user string, p AutomationPermission) (authz.Resource, error) {
+	if source != "sandbox" {
+		return automationResource(ctx, q, team, project, user, p)
+	}
+	if project == "" || p.ResourceID == "" || p.ProjectID != "" || p.EnvironmentID != "" {
+		return authz.Resource{}, ErrForbidden
+	}
+	switch p.Action {
+	case "sandbox.cleanup", "sandbox.read", "project.read":
+		project = p.ResourceID
+	case "product.read", "business_project.read", "server.use", "server.inspect", "credential.use", "credential.metadata":
+	default:
+		return authz.Resource{}, ErrForbidden
+	}
+	action, ok := authz.Lookup(p.Action)
+	if !ok {
+		return authz.Resource{}, ErrForbidden
+	}
+	return executionResource(ctx, q, team, project, action, ExecutionPermission{Action: p.Action, ResourceID: p.ResourceID})
+}
+
 func automationResource(ctx context.Context, q configstate.DBTX, team, project, user string, p AutomationPermission) (authz.Resource, error) {
 	definition, known := authz.Lookup(p.Action)
 	if !known {
@@ -320,7 +346,7 @@ func automationAuthority(ctx context.Context, db *sql.DB, cap *automationPrincip
 		}
 	}
 	for _, p := range record.envelope.Permissions {
-		resource, e := automationResource(ctx, q, record.team, record.project, record.user, p)
+		resource, e := sourcePermissionResource(ctx, q, cap.kind, record.team, record.project, record.user, p)
 		if e != nil {
 			return Authority{}, record, e
 		}

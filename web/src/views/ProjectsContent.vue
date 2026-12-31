@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OfflineSection from '../components/delivery/OfflineSection.vue'
 import { ref, computed, onBeforeUnmount, onMounted, watch, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { createWorkspaceApplication, listWorkspaceApplications, type WorkspaceApplication, type WorkspaceCardScope } from '../api/workspace'
@@ -923,6 +924,8 @@ defineExpose({ openCreateModal, openTriggerModal, loadProjects })
       <span>{{ loadError }}</span>
       <button class="banner-retry" @click="loadProjects">↻ {{ t('projects.retry') }}</button>
     </div>
+
+    <OfflineSection v-if="loadState==='idle' && projects.length" :projects="projects" />
 
     <!-- ─── Search + Filter toolbar ─────────────────────────────────────── -->
     <div

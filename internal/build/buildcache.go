@@ -24,6 +24,7 @@ import (
 
 // jobCacheConfig 是从 job.Config 解析出的缓存配置。enabled=false 时调用方跳过缓存。
 type jobCacheConfig struct {
+	image   string
 	enabled bool
 	paths   []string // 相对工作区根的缓存路径(已 split 去空)
 	key     string   // 已渲染的 key 模板(空 = 用默认推导)
@@ -106,6 +107,7 @@ func parseCacheConfig(jb pipeline.Job, defaults ...pipeline.Cache) jobCacheConfi
 		return jobCacheConfig{enabled: false}
 	}
 	return jobCacheConfig{
+		image:   renderTemplate(cfgString(jb.Config, "image"), tplCtx),
 		enabled: true,
 		paths:   paths,
 		key:     renderTemplate(cfgString(jb.Config, "cacheKey"), tplCtx),
@@ -123,7 +125,7 @@ func (b *Builder) restoreCache(ctx context.Context, log func(string, string), cc
 	if b.buildCache == nil || !cc.enabled || ctx.Err() != nil {
 		return
 	}
-	key := buildcache.DeriveKey(branch, cc.key, workspace)
+	key := buildcache.DeriveKey(branch, b.scopedCache(cc), workspace)
 	endRestore := run.MeasureTiming(ctx, recorder, ordinal, run.TimingCacheRestore)
 	hit, err := b.buildCache.Restore(ctx, key, cc.paths, workspace)
 	endRestore()
@@ -150,7 +152,7 @@ func (b *Builder) saveCache(ctx context.Context, log func(string, string), cc jo
 	if b.buildCache == nil || !cc.enabled || ctx.Err() != nil {
 		return
 	}
-	key := buildcache.DeriveKey(branch, cc.key, workspace)
+	key := buildcache.DeriveKey(branch, b.scopedCache(cc), workspace)
 	if err := b.buildCache.Save(ctx, key, cc.paths, workspace); err != nil {
 		if ctx.Err() != nil {
 			return

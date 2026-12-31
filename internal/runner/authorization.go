@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"github.com/huangchengsir/pipewright/internal/authz"
 	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
@@ -16,6 +17,15 @@ func (s *service) Get(ctx context.Context, projectID string) (*Config, error) {
 	cfg, err := s.get(ctx, projectID)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.RunnerServerID != "" {
+		hide, err := agentpool.HideLegacyServer(ctx, s.db, projectID)
+		if err != nil {
+			return nil, err
+		}
+		if hide {
+			cfg.RunnerServerID = ""
+		}
 	}
 	if err = tenancy.Check(ctx, s.db, "pipeline.read", "project", projectID); err != nil {
 		return nil, err

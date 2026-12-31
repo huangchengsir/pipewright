@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"github.com/huangchengsir/pipewright/internal/artifactstore"
 	"github.com/huangchengsir/pipewright/internal/build"
 	"github.com/huangchengsir/pipewright/internal/configstate"
@@ -221,6 +222,9 @@ func (b *nodeRetryBindings) capture(ctx context.Context, id string) (runretry.Sn
 			ChainSourceRunID: r.Trigger.ChainSourceRunID, ChainDepth: r.Trigger.ChainDepth},
 		Source:     runretry.ConfigSource{Kind: kind, Ref: source.Ref, File: source.File, Fallback: source.FallbackReason, HistoryVersionID: historyVersionID},
 		RunnerRefs: map[string]string{"serverId": config.RunnerServerID}}
+	if err := agentpool.Freeze(ctx, b.db, r.ProjectID, snap.RunnerRefs); err != nil {
+		return runretry.Snapshot{}, err
+	}
 	if err := build.FreezeKubernetesPolicy(ctx, b.kubernetes, &snap); err != nil {
 		return runretry.Snapshot{}, err
 	}
@@ -238,7 +242,7 @@ func (b *nodeRetryBindings) capture(ctx context.Context, id string) (runretry.Sn
 	for _, server := range r.Trigger.ResolvedTargetServerIDs {
 		servers[server] = true
 	}
-	if config.RunnerServerID != "" {
+	if snap.RunnerRefs["serverId"] != "" {
 		servers[config.RunnerServerID] = true
 	}
 	for _, server := range sortedReferenceIDs(servers) {
@@ -286,6 +290,12 @@ func sortedReferenceIDs(set map[string]bool) []string {
 func (b *nodeRetryBindings) preflight(ctx context.Context, snap runretry.Snapshot, plan *runretry.Plan) ([]runretry.Reason, error) {
 	if !b.real {
 		return []runretry.Reason{{Code: "executor_unavailable"}}, nil
+	}
+	if b.db != nil {
+		p, err := agentpool.ReadPolicy(ctx, b.db, snap.ProjectID)
+		if err != nil || p.Version() != snap.RunnerRefs[agentpool.Ref] {
+			return []runretry.Reason{{Code: "target_binding_changed"}}, nil
+		}
 	}
 	var settings pipeline.Settings
 	data, err := json.Marshal(snap.Settings)

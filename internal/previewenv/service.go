@@ -308,8 +308,8 @@ func defaultValidBase(s string) bool {
 		!strings.HasPrefix(s, ".") && !strings.HasSuffix(s, ".") && !strings.Contains(s, " ")
 }
 
-// ProjectChoice exposes only names for projects with readable previews. It does
-// not grant project configuration access or reveal projects without a visible row.
+// ProjectChoice includes visible PR previews and projects where both project
+// and sandbox read are granted, even before the first PR is opened.
 type ProjectChoice struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -320,7 +320,26 @@ func (s *service) Projects(ctx context.Context) ([]ProjectChoice, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := configstate.Queryer(ctx, s.store.db).QueryContext(ctx, `SELECT DISTINCT p.id,p.name FROM projects p JOIN preview_envs pe ON pe.project_id=p.id WHERE `+predicate.SQL+` ORDER BY p.name,p.id`, predicate.Args...)
+	query := `SELECT p.id,p.name FROM projects p WHERE EXISTS (SELECT 1 FROM preview_envs pe WHERE pe.project_id=p.id AND (` + predicate.SQL + `))`
+	args := append([]any{}, predicate.Args...)
+	on, err := tenancy.Enabled(ctx, s.store.db)
+	if err != nil {
+		return nil, err
+	}
+	if on {
+		projects, e := tenancy.QueryPredicate(ctx, s.store.db, "project.read", "p.id")
+		if e != nil {
+			return nil, e
+		}
+		environments, e := tenancy.QueryPredicate(ctx, s.store.db, "sandbox.read", "p.id")
+		if e != nil {
+			return nil, e
+		}
+		query += " OR ((" + projects.SQL + ") AND (" + environments.SQL + "))"
+		args = append(args, projects.Args...)
+		args = append(args, environments.Args...)
+	}
+	rows, err := configstate.Queryer(ctx, s.store.db).QueryContext(ctx, query+" ORDER BY p.name,p.id", args...)
 	if err != nil {
 		return nil, err
 	}

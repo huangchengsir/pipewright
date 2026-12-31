@@ -10,7 +10,7 @@ import ParametersPanel from './ParametersPanel.vue'
 import RunnerPanel from './RunnerPanel.vue'
 import EnvironmentsPanel from './EnvironmentsPanel.vue'
 vi.mock('../api/access',()=>({access:{decisions:vi.fn()}}))
-vi.mock('../api/http',async original=>({...await original<typeof import('../api/http')>(),http:{get:vi.fn(),put:vi.fn()}}))
+vi.mock('../api/http',async original=>({...await original<typeof import('../api/http')>(),http:{get:vi.fn(),put:vi.fn(),post:vi.fn()}}))
 const cases=[{name:'concurrency',component:ConcurrencyPanel,save:'.btn-primary',payload:{maxConcurrent:2}},
 {name:'parameters',component:ParametersPanel,save:'.btn-primary',payload:{parameters:[{key:'COUNT',label:'Count',type:'number',default:'2',required:false}]}},
 {name:'runner',component:RunnerPanel,save:'.btn-primary',payload:{runnerServerId:''}},
@@ -25,10 +25,30 @@ beforeEach(()=>{
  vi.mocked(access.decisions).mockImplementation(async(team,queries)=>({userId:useSessionStore().user!.userId!,teamId:team,modeEpoch:1,revision:1,catalogVersion:1,allowed:queries.map(q=>q.action==='pipeline.edit'?edit:q.action==='server.use'?serverUse:read)}))
  vi.mocked(http.get).mockImplementation(async url=>url==='/api/servers'?{items:[{id:'s1',name:'Build node',host:'local.invalid'}]}:structuredClone(cases.find(c=>url.endsWith('/'+c.name))!.payload))
  vi.mocked(http.put).mockImplementation(async(_url,body)=>body)
+ vi.mocked(http.post).mockResolvedValue({enabled:true,revision:0,pool:'',pools:['build'],labels:[]})
 })
 afterEach(()=>{for(const w of wrappers.splice(0))w.unmount();vi.restoreAllMocks()})
 describe('all project configuration cards',()=>{
- it.each(cases)('$name: no permission means no configuration request',async c=>{read=false;const w=render(c);await settle();expect(http.get).not.toHaveBeenCalled();expect(w.find('section').exists()).toBe(false)})
+ it.each(cases)('$name: no permission means no configuration request',async c=>{read=false;const w=render(c);await settle();expect(http.get).not.toHaveBeenCalled();expect(http.post).not.toHaveBeenCalled();expect(w.find('section').exists()).toBe(false)})
+ it('runner: readers can retry a failed pool status request without changing the runner',async()=>{
+  edit=false
+  vi.mocked(http.post).mockRejectedValueOnce(new Error('status unavailable'))
+  const w=render(cases[2]!);await settle()
+  expect(w.find('.pool-select [role="alert"]').exists()).toBe(true)
+  expect(w.findAll('.pool-select button')).toHaveLength(1)
+  await w.get('.pool-select button').trigger('click');await settle()
+  expect(http.post).toHaveBeenCalledTimes(2)
+  for(const [url,body,options] of vi.mocked(http.post).mock.calls){
+   expect(url).toBe('/api/delivery/agents/status')
+   expect(body).toEqual({projectId:'p1',payload:{}})
+   expect(new Headers(options?.headers).get('X-Pipewright-Team')).toBe('t1')
+  }
+  expect(w.find('.pool-select h3').exists()).toBe(true)
+  expect(w.find('.pool-select button').exists()).toBe(false)
+  expect(w.get('#runner-select').attributes('disabled')).toBeDefined()
+  expect(w.find('.btn-primary').exists()).toBe(false)
+  expect(http.put).not.toHaveBeenCalled()
+ })
  it.each(cases)('$name: readers cannot edit or save',async c=>{
   edit=false;const w=render(c);await settle()
   if(c.name==='environments'){await w.get('.vars-btn').trigger('click');await settle();expect(w.text()).not.toContain('one-time-secret')}

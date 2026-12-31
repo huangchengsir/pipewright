@@ -10,6 +10,13 @@
   这是一个**新增**的总览入口,不动 4-1 SettingsServers CRUD、6-2 日志入口。
 -->
 <script setup lang="ts">
+import AgentPool from '../components/delivery/AgentPool.vue'
+import {useSessionStore} from '../stores/session'
+import {useDeliveryText} from '../components/delivery/text'
+const deliveryUser=useSessionStore()
+const {t:dt}=useDeliveryText()
+const showAgents=ref(false)
+const canManageAgents=computed(()=>deliveryUser.user && (!deliveryUser.user.multiTenant || deliveryUser.user.instanceAdmin))
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import {useIdentityRequestScope} from '../composables/useAuthorizedRequestScope'
 import {usePermission} from '../composables/usePermission'
@@ -145,7 +152,7 @@ onUnmounted(() => {
 
 <template>
   <div class="server-status">
-    <header class="view-header">
+    <header v-if="!canManageAgents || !showAgents" class="view-header">
       <div class="view-header__text">
         <h1 class="view-title">{{ t('serverStatus.title') }}</h1>
         <p class="view-sub">
@@ -174,6 +181,12 @@ onUnmounted(() => {
       </div>
     </header>
 
+    <div v-if="canManageAgents" class="dl-tabs">
+      <button type="button" :aria-pressed="!showAgents" @click="showAgents=false">{{dt('servers')}}</button>
+      <button type="button" :aria-pressed="showAgents" @click="showAgents=true">{{dt('agents')}}</button>
+    </div>
+    <AgentPool :ssh="visibleMetrics.map(m=>({id:m.serverId,name:displayName(m),reachable:m.reachable}))" v-if="canManageAgents && showAgents" :key="permissions.activeTeam"/>
+    <template v-else>
     <!-- Initial loading skeletons -->
     <div
       v-if="loadState === 'loading' && metrics.length === 0"
@@ -217,10 +230,12 @@ onUnmounted(() => {
       </ServerMetricsCard></PermissionGate>
     </div>
     <ContainerAiPanel v-if="aiTargets !== null" context="overview" :initial-server-ids="aiTargets" @close="aiTargets = null" />
+    </template>
   </div>
 </template>
 
 <style scoped>
+.server-status .dl-tabs{margin-block:0}
 .server-status {
   display: flex;
   flex-direction: column;

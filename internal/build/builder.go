@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"github.com/huangchengsir/pipewright/internal/artifactstore"
 	"github.com/huangchengsir/pipewright/internal/deploy"
 	"github.com/huangchengsir/pipewright/internal/kubernetes"
@@ -50,6 +51,7 @@ const localTagPrefix = "pipewright"
 //
 // 真实日志/产物/失败日志全经传入的 run.StepSink 喂出,复用既有持久化/SSE/脱敏管道(3-1 地基)。
 type Builder struct {
+	agents               *agentpool.Service
 	kubernetes           *kubernetes.Service
 	kubernetesController *kubernetes.Controller
 	kubernetesReleases   *kubernetes.ReleaseController

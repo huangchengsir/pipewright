@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huangchengsir/pipewright/internal/agentpool"
 	"github.com/huangchengsir/pipewright/internal/store"
 )
 
@@ -86,6 +87,13 @@ func (s *service) save(ctx context.Context, projectID, runnerServerID string) (*
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	err := configstate.MutateProject(ctx, s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
+		active, err := agentpool.ReadPolicy(txctx, s.db, projectID)
+		if err != nil {
+			return err
+		}
+		if active.Pool != "" {
+			return configstate.ErrConflict
+		}
 		_, writeErr := q.ExecContext(txctx, store.InsertSQL(store.DialectOf(s.db), "project_runners",
 			[]string{"project_id", "runner_server_id", "created_at", "updated_at"}, []string{"?", "?", "?", "?"},
 			[]string{"project_id"}, []string{"runner_server_id", "updated_at"}),

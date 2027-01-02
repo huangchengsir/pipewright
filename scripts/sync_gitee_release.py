@@ -3,7 +3,8 @@
 
 Only the selected already-published GitHub tag is copied, without force or branch updates.
 No repositories, credentials or retention policies are created here.
-A failed or uncertain write stops; the next explicit run first reads remote state.
+Attachment uploads recover from confirmed no-body failures and verify public readback
+before sending a completion marker or promoting the mirror to a stable release.
 """
 from __future__ import annotations
 
@@ -30,6 +31,9 @@ MAX_FILE = 100 * 1024 * 1024
 MAX_JSON = 1024 * 1024
 API_TIMEOUT_SECONDS = 30
 ARTIFACT_TIMEOUT_SECONDS = 180
+UPLOAD_TIMEOUT_SECONDS = 300
+UPLOAD_READBACK_DELAYS = (0, 2, 5, 10, 20)
+TRANSIENT_HTTP = {408, 429, 500, 502, 503, 504}
 MARKER = "pipewright-release.json"
 TAG = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -40,6 +44,16 @@ DOWNLOAD_HOSTS = {"gitee.com", "foruda.gitee.com", "github.com", "release-assets
 
 class SyncError(Exception):
     pass
+
+
+class ReadUnavailable(SyncError):
+    """A read can be tried again without changing the remote state."""
+
+
+class UploadError(SyncError):
+    def __init__(self, message, *, retry_without_body=False):
+        super().__init__(message)
+        self.retry_without_body = retry_without_body
 
 
 def unique_object(pairs):
@@ -146,10 +160,8 @@ class Client:
         endpoint = endpoint_category(url)
         safe_method = method if method in ("GET", "POST", "PATCH") else "other"
         write = method != "GET"
-        large = ((method == "GET" and endpoint in ("github_artifact", "gitee_artifact"))
-                 or (method == "POST" and endpoint == "gitee_attachment_api"))
+        large = method == "GET" and endpoint in ("github_artifact", "gitee_artifact")
         # Socket operation timeouts, not a whole-request wall-clock deadline.
-        # The workflow's existing 30-minute deadline bounds the complete job.
         timeout = ARTIFACT_TIMEOUT_SECONDS if large else API_TIMEOUT_SECONDS
         started = time.monotonic()
         phase = "open"
@@ -184,13 +196,15 @@ class Client:
                 return None
             report("request_failed", error="http", status=status)
             outcome = "write outcome uncertain; inspect state before explicit rerun" if write else "read failed"
-            raise SyncError(f"{safe_method} {endpoint} {phase}: HTTP {status}; {outcome}; no automatic retry") from None
+            error_type = ReadUnavailable if not write and status in TRANSIENT_HTTP else SyncError
+            raise error_type(f"{safe_method} {endpoint} {phase}: HTTP {status}; {outcome}") from None
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             error = transport_error_kind(exc)
             report("request_failed", error=error)
             outcome = "write outcome uncertain; inspect state before explicit rerun" if write else "read failed"
             # Never render exception text: it may contain tokens, signed URLs or response data.
-            raise SyncError(f"{safe_method} {endpoint} {phase}: {error}; {outcome}; no automatic retry") from None
+            error_type = ReadUnavailable if not write and error != "tls" else SyncError
+            raise error_type(f"{safe_method} {endpoint} {phase}: {error}; {outcome}") from None
         except SyncError:
             report("request_failed", error="validation")
             outcome = "write outcome uncertain; inspect state before explicit rerun" if write else "read failed"
@@ -209,23 +223,75 @@ class Client:
             raise SyncError("authenticated Gitee account identity is invalid")
         return login
 
-    def form(self, url, fields, token, method="POST", file=None):
+    def form(self, url, fields, token, method="POST"):
         if not token:
             raise SyncError("GITEE_RELEASE_TOKEN is required")
-        if file is None:
-            data = urllib.parse.urlencode({"access_token": token, **fields}).encode()
-            content_type = "application/x-www-form-urlencoded"
-        else:
-            name, payload = file
-            boundary = "pipewright-" + uuid.uuid4().hex
-            chunks = []
-            for key, value in {"access_token": token, **fields}.items():
-                chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
-            chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode())
-            chunks += [payload, f"\r\n--{boundary}--\r\n".encode()]
-            data = b"".join(chunks)
-            content_type = "multipart/form-data; boundary=" + boundary
-        return parse_json(self.read(url, method=method, data=data, headers={"Content-Type": content_type}))
+        data = urllib.parse.urlencode({"access_token": token, **fields}).encode()
+        return parse_json(self.read(url, method=method, data=data,
+                                    headers={"Content-Type": "application/x-www-form-urlencoded"}))
+
+    def upload_attachment(self, url, token, name, payload, *, retry=False):
+        # The token travels only in the multipart stdin body, never in argv,
+        # curl's environment, a temporary file, or a redirected request.
+        target = re.fullmatch(r"https://gitee\.com/api/v5/repos/([^/]+/[^/]+)/releases/[1-9][0-9]*/attach_files", url)
+        if (not target or not valid_repository(target[1])
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or not token
+                or any(char in token for char in "\r\n") or len(payload) > MAX_FILE):
+            raise SyncError("invalid Gitee attachment request")
+        boundary = "pipewright-" + uuid.uuid4().hex
+        data = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="access_token"\r\n\r\n{token}\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            'Content-Type: application/octet-stream\r\n\r\n'
+        ).encode() + payload + f"\r\n--{boundary}--\r\n".encode()
+        args = [
+            "curl", "--disable", "--silent", "--globoff", "--proto", "=https",
+            "--connect-timeout", "20", "--max-time", str(UPLOAD_TIMEOUT_SECONDS),
+            "--expect100-timeout", "2", "--max-filesize", str(MAX_JSON),
+            "--header", f"Content-Type: multipart/form-data; boundary={boundary}",
+            "--data-binary", "@-", "--output", os.devnull,
+            "--write-out", "%{http_code} %{size_upload}\n",
+        ]
+        if retry:
+            # Retry a confirmed no-body failure on an independent connection
+            # without relying on the first attempt's protocol negotiation.
+            args.append("--http1.1")
+        args += ["--url", url]
+        env = {key: value for key, value in os.environ.items() if key not in
+               {"GITEE_RELEASE_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "SSLKEYLOGFILE",
+                "QLOGDIR", "CURL_SSL_BACKEND"}}
+        started = time.monotonic()
+        print(json.dumps({"event": "gitee_upload_started", "asset": name, "bytes": len(payload),
+                          "attempt": 2 if retry else 1}), file=sys.stderr, flush=True)
+        try:
+            result = subprocess.run(args, input=data, env=env, shell=False, capture_output=True,
+                                    timeout=UPLOAD_TIMEOUT_SECONDS + 10, check=False)
+        except subprocess.TimeoutExpired:
+            raise UploadError("Gitee attachment transport lost its result; upload may have been accepted") from None
+        except OSError:
+            raise SyncError("curl could not start for Gitee attachment upload") from None
+        metrics = re.fullmatch(rb"([0-9]{3}) ([0-9]+)", result.stdout.strip())
+        if metrics is None:
+            raise UploadError("Gitee attachment transport returned no usable transfer result")
+        status, uploaded = map(int, metrics.groups())
+        print(json.dumps({"event": "gitee_upload_finished", "asset": name,
+                          "elapsed_ms": round((time.monotonic() - started) * 1000),
+                          "http_status": status, "curl_exit": result.returncode,
+                          "uploaded_bytes": uploaded, "request_body_bytes": len(data)}),
+              file=sys.stderr, flush=True)
+        # curl can report an interim 100 Continue when the final response was
+        # lost. Treat it as no final response, not a rejection by Gitee.
+        if status < 200:
+            status = 0
+        if result.returncode == 0 and status in (200, 201):
+            return
+        if status and status not in TRANSIENT_HTTP and not 200 <= status < 300:
+            if status in (413, 507):
+                raise SyncError(f"Gitee rejected {name} (HTTP {status}); check release attachment limits and repository capacity")
+            raise SyncError(f"Gitee rejected {name} (HTTP {status}); check configured release permissions or repository limits")
+        if uploaded == 0 and (status in TRANSIENT_HTTP or status == 0 and result.returncode in (5, 6, 7, 28, 52, 55, 56)):
+            raise UploadError(f"Gitee did not receive an attachment body for {name}", retry_without_body=True)
+        raise UploadError(f"Gitee upload outcome is uncertain for {name}")
 
 
 def release_assets(release):
@@ -364,13 +430,81 @@ def attachments(client, api, release_id):
         if not isinstance(items, list):
             raise SyncError("invalid Gitee attachment listing")
         for item in items:
-            name = item.get("name")
-            if not isinstance(name, str) or name in result:
-                raise SyncError("invalid or duplicate Gitee attachment name")
-            result[name] = item
+            if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                    or item["name"] in result or type(item.get("id")) is not int or item["id"] <= 0):
+                raise SyncError("invalid or duplicate Gitee attachment identity")
+            result[item["name"]] = item["id"]
         if len(items) < 100:
             return result
     raise SyncError("Gitee attachment list exceeded safety bound")
+
+
+def verify_release_identity(release, tag, commit, release_id=None):
+    if (not isinstance(release, dict) or release.get("tag_name") != tag or release.get("target_commitish") != commit
+            or type(release.get("id")) is not int or release["id"] <= 0
+            or type(release.get("prerelease")) is not bool
+            or release_id is not None and release["id"] != release_id):
+        raise SyncError("Gitee release identity does not match original tag and commit")
+
+
+def verify_attachment_listing(listed, verified, pending=None):
+    unexpected = listed.keys() - verified.keys()
+    unexpected.discard(pending)
+    if unexpected or any(listed.get(name) != identity for name, identity in verified.items()):
+        raise SyncError("Gitee attachments changed during synchronization; refusing to publish")
+
+
+def wait_for_attachment(client, api, base, release_id, verified, name, payload, delays):
+    absent = False
+    appeared = False
+    for delay in delays:
+        if delay:
+            time.sleep(delay)
+        absent = False
+        try:
+            listed = attachments(client, api, release_id)
+            verify_attachment_listing(listed, verified, pending=name)
+            if name not in listed:
+                absent = True
+                continue
+            appeared = True
+            download = client.read(f"{base}/{name}", MAX_FILE, missing=True)
+        except ReadUnavailable:
+            continue
+        if download is None:
+            continue
+        if download != payload:
+            raise SyncError(f"anonymous attachment readback did not match original bytes for {name}")
+        return listed[name]
+    if absent and not appeared:
+        return None
+    raise SyncError(f"Gitee attachment readback is unavailable for {name}; release remains a prerelease")
+
+
+def copy_attachment(client, api, base, release_id, verified, token, name, payload):
+    verify_attachment_listing(attachments(client, api, release_id), verified)
+    url = f"{api}/releases/{release_id}/attach_files"
+    try:
+        client.upload_attachment(url, token, name, payload)
+    except UploadError as error:
+        delays = (2, 5, 10) if error.retry_without_body else UPLOAD_READBACK_DELAYS
+        recovered = wait_for_attachment(client, api, base, release_id, verified, name, payload, delays)
+        if recovered is not None:
+            print(f"Gitee attachment recovered by public readback: {name}", flush=True)
+            return recovered
+        if not error.retry_without_body:
+            raise SyncError(f"{error}; no second POST was sent and the release remains a prerelease") from None
+        print(f"Retrying Gitee attachment after confirmed no-body transfer: {name}", flush=True)
+        try:
+            client.upload_attachment(url, token, name, payload, retry=True)
+        except UploadError:
+            # The second transfer can also lose its response after acceptance.
+            pass
+    identity = wait_for_attachment(client, api, base, release_id, verified,
+                                   name, payload, UPLOAD_READBACK_DELAYS)
+    if identity is None:
+        raise SyncError(f"Gitee attachment is missing after upload: {name}; release remains a prerelease")
+    return identity
 
 
 def synchronize(client, *, github_repo, gitee_repo, tag, directory, token, expected_commit=""):
@@ -418,16 +552,14 @@ def synchronize(client, *, github_repo, gitee_repo, tag, directory, token, expec
     payloads[MARKER] = marker_bytes
     api = f"https://gitee.com/api/v5/repos/{gitee_repo}"
     base = f"https://gitee.com/{gitee_repo}/releases/download/{tag}"
+    mirror_url = f"{api}/releases/tags/{tag}"
     ensure_gitee_tag(GitCommand(), github_repo=github_repo, gitee_repo=gitee_repo, tag=tag, commit=commit, token=token, username_lookup=client.authenticated_login)
-    mirror = client.get_json(f"{api}/releases/tags/{tag}", missing=True)
+    mirror = client.get_json(mirror_url, missing=True)
     if mirror is None:
         mirror = client.form(f"{api}/releases", {"tag_name": tag, "name": f"Pipewright {tag}",
             "body": f"Original release: https://github.com/{github_repo}/releases/tag/{tag}",
             "target_commitish": commit, "prerelease": "true"}, token)
-    if (mirror.get("tag_name") != tag or mirror.get("target_commitish") != commit
-            or type(mirror.get("id")) is not int or mirror["id"] <= 0
-            or type(mirror.get("prerelease")) is not bool):
-        raise SyncError("Gitee release identity does not match original tag and commit")
+    verify_release_identity(mirror, tag, commit)
     release_id = mirror["id"]
     existing = attachments(client, api, release_id)
     if set(existing) - set(payloads):
@@ -436,27 +568,45 @@ def synchronize(client, *, github_repo, gitee_repo, tag, directory, token, expec
         raise SyncError("published mirror is incomplete; refusing to mutate an already published release")
     # Preflight every existing object before the first upload. Never delete/replace.
     for name in existing:
-        if client.read(f"{base}/{name}", MAX_FILE) != payloads[name]:
+        if name == MARKER:
+            # Some releases were recovered using a differently formatted JSON
+            # marker. Check its exact contents without requiring the same whitespace.
+            same = json_bytes(parse_json(client.read(f"{base}/{name}"))) == marker_bytes
+        else:
+            same = client.read(f"{base}/{name}", MAX_FILE) == payloads[name]
+        if not same:
             raise SyncError("existing mirror artifact differs; no overwrite is permitted")
+    verified = existing.copy()
     changed = False
     for name in [*required, MARKER]:
-        if name in existing:
+        if name in verified:
             continue
-        client.form(f"{api}/releases/{release_id}/attach_files", {}, token, file=(name, payloads[name]))
-        if client.read(f"{base}/{name}", MAX_FILE) != payloads[name]:
-            raise SyncError("anonymous attachment readback did not match original bytes")
+        verified[name] = copy_attachment(client, api, base, release_id, verified,
+                                         token, name, payloads[name])
         changed = True
+    verify_attachment_listing(attachments(client, api, release_id), verified)
     if mirror["prerelease"]:
-        final = client.form(f"{api}/releases/{release_id}", {"tag_name": tag,
-            "name": mirror.get("name") or f"Pipewright {tag}", "body": mirror.get("body") or f"Pipewright {tag}",
-            "prerelease": "false"}, token, method="PATCH")
-        if final.get("prerelease") is not False or final.get("tag_name") != tag or final.get("target_commitish") != commit:
+        current = client.get_json(mirror_url)
+        verify_release_identity(current, tag, commit, release_id)
+        if not current["prerelease"]:
+            raise SyncError("Gitee release state changed during synchronization")
+        try:
+            final = client.form(f"{api}/releases/{release_id}", {"tag_name": tag,
+                "name": current.get("name") or f"Pipewright {tag}", "body": current.get("body") or f"Pipewright {tag}",
+                "prerelease": "false"}, token, method="PATCH")
+        except SyncError:
+            # Do not replay the PATCH if Gitee might have accepted it.
+            final = client.get_json(mirror_url)
+        verify_release_identity(final, tag, commit, release_id)
+        if final["prerelease"]:
             raise SyncError("mirror publication outcome uncertain; inspect before explicit rerun")
         changed = True
-    final = client.get_json(f"{api}/releases/tags/{tag}")
-    if final.get("prerelease") is not False or final.get("target_commitish") != commit:
+    final = client.get_json(mirror_url)
+    verify_release_identity(final, tag, commit, release_id)
+    if final["prerelease"]:
         raise SyncError("mirror release final readback failed")
-    if client.read(f"{base}/{MARKER}") != marker_bytes:
+    verify_attachment_listing(attachments(client, api, release_id), verified)
+    if json_bytes(parse_json(client.read(f"{base}/{MARKER}"))) != marker_bytes:
         raise SyncError("mirror completion marker final readback failed")
     return {"tag": tag, "commit": commit, "giteeRepository": gitee_repo,
             "result": "published" if changed else "already_identical", "archives": len(expected)}
@@ -480,7 +630,7 @@ def main():
         return 1
     except Exception:
         # Generic boundary: no HTTP bodies, signed CDN links, token or raw exception.
-        print("Gitee mirror synchronization stopped. Verify tag, original artifacts, mirror state and configured permissions; no automatic write retry.", file=sys.stderr)
+        print("Gitee mirror synchronization stopped. Verify tag, original artifacts, mirror state and configured permissions.", file=sys.stderr)
         return 1
     return 0
 
